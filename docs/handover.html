@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>24fps — how it works and how to start</title>
+    <style>
+      @page { size: A4; margin: 18mm 16mm 16mm; }
+      * { box-sizing: border-box; }
+      body {
+        font: 10.5pt/1.5 -apple-system, "Helvetica Neue", Arial, sans-serif;
+        color: #1b1d21;
+        margin: 0;
+      }
+      h1 { font-size: 23pt; line-height: 1.15; margin: 0 0 4pt; letter-spacing: -0.4pt; }
+      h2 {
+        font-size: 14pt; margin: 22pt 0 7pt; padding-bottom: 4pt;
+        border-bottom: 1.5px solid #1b1d21; letter-spacing: -0.2pt;
+        break-after: avoid;
+      }
+      h3 { font-size: 11pt; margin: 14pt 0 4pt; break-after: avoid; }
+      p, li { margin: 0 0 6pt; }
+      ul, ol { margin: 0 0 8pt; padding-left: 16pt; }
+      li { margin-bottom: 3pt; }
+      code, .mono { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 9pt; }
+      code { background: #f1f2f4; padding: 1px 3px; border-radius: 2px; }
+      pre {
+        background: #f6f7f8; border: 1px solid #dfe2e6; border-radius: 4px;
+        padding: 8pt 10pt; font-family: "SF Mono", Menlo, Consolas, monospace;
+        font-size: 8.5pt; line-height: 1.45; overflow-wrap: break-word;
+        white-space: pre-wrap; margin: 0 0 8pt; break-inside: avoid;
+      }
+      table { border-collapse: collapse; width: 100%; margin: 0 0 10pt; font-size: 9.5pt; }
+      th, td { border: 1px solid #d7dade; padding: 5pt 7pt; text-align: left; vertical-align: top; }
+      th { background: #f1f2f4; font-weight: 600; }
+      .lede { font-size: 11.5pt; color: #45484e; margin-bottom: 14pt; }
+      .meta { font-size: 9pt; color: #6b6f76; margin-bottom: 18pt; }
+      .note {
+        border-left: 3px solid #1b1d21; padding: 7pt 0 7pt 11pt;
+        margin: 0 0 10pt; background: #fafbfc; break-inside: avoid;
+      }
+      .warn { border-left-color: #b4252a; }
+      .warn strong { color: #b4252a; }
+      .page { break-before: page; }
+      .tight li { margin-bottom: 1pt; }
+      .steps { counter-reset: step; list-style: none; padding-left: 0; }
+      .steps > li {
+        counter-increment: step; position: relative;
+        padding-left: 22pt; margin-bottom: 8pt; break-inside: avoid;
+      }
+      .steps > li::before {
+        content: counter(step); position: absolute; left: 0; top: 0;
+        width: 15pt; height: 15pt; border: 1.5px solid #1b1d21; border-radius: 50%;
+        text-align: center; font-size: 8.5pt; line-height: 13pt; font-weight: 600;
+      }
+      .flow { margin: 0 0 12pt; }
+      .flow td { border: none; padding: 0 0 4pt; }
+      .flow .n {
+        width: 16pt; font-weight: 600; font-size: 9pt;
+      }
+      footer { margin-top: 20pt; padding-top: 8pt; border-top: 1px solid #d7dade; font-size: 8.5pt; color: #6b6f76; }
+    </style>
+  </head>
+  <body>
+    <h1>24fps</h1>
+    <p class="lede">
+      Track 4 (Video) of the Gyan Builds AI Matrix hackathon. It turns approved shots into video clips that
+      are in sync with their voice lines, with an AI agent reading the inputs and a person in control at
+      every step that costs money.
+    </p>
+    <p class="meta">
+      Written 29 November 2026 · Submission Sunday 9&nbsp;PM · The full design, every decision and its reasoning
+      live in <code>docs/flow.md</code> in the repository
+    </p>
+
+    <h2>What the product actually is</h2>
+    <p>
+      The product is <strong>the flow</strong>, not the clips. Other tracks hand us a script, still images and
+      recorded voice lines; a one-shot script could push those through a model and produce video. What we are
+      judged on is making that path fast, repeatable and controllable: an agent that reads the inputs and
+      proposes what to do, a person who approves or changes it, and a render that can be paused, stopped,
+      redone and paid for predictably.
+    </p>
+    <p>
+      Everything runs in two places. <strong>The browser</strong> holds the app, the agent and your files —
+      your OpenAI key goes straight from your browser to OpenAI and never through a server of ours.
+      <strong>Modal</strong> holds the video model (LTX&#8209;2.5) on an H200 GPU and nothing else.
+    </p>
+
+    <h2>The flow, screen by screen</h2>
+    <table class="flow">
+      <tr><td class="n">1</td><td><strong>Stories</strong> — a story is a name and one folder on your computer. The list is remembered in your browser; the files never move.</td></tr>
+      <tr><td class="n">2</td><td><strong>Assets</strong> — every file is listed with a checkbox, size and preview. "Check with the agent" reads the Shot Planner PDF and the file list in a single OpenAI call, and returns the scenes, the shots, the characters and anything that would stop a render.</td></tr>
+      <tr><td class="n">3</td><td><strong>Scenes</strong> — one row per scene: how many shots, how long, what is waiting for you.</td></tr>
+      <tr><td class="n">4</td><td><strong>Shots</strong> — rows with a thumbnail, the voice line and five step dots. The flow canvas is the second tab.</td></tr>
+      <tr><td class="n">5</td><td><strong>Recipe</strong> — the agent's prompt and settings for one shot. You edit the prompt, then "Approve and render".</td></tr>
+      <tr><td class="n">6</td><td><strong>Render, review, save</strong> — up to three renders run at once on Modal, each with a live timer and cost. The clip comes back into the panel; you approve it or redo it. Every take is kept.</td></tr>
+    </table>
+    <p>
+      Each shot moves through five steps — <strong>Ask, Recipe, Render, Review, Save</strong> — and any of the
+      four human stops can be switched off, globally or per step, in Settings.
+    </p>
+
+    <h2>What is built</h2>
+    <table>
+      <tr><th style="width:30%">Area</th><th>State</th></tr>
+      <tr><td>Stories, assets, scenes, shots</td><td>Built. Asset screen lists every file with checkbox, size, thumbnail and a preview panel for PDF, image and audio. Unticked files are never shown to the agent.</td></tr>
+      <tr><td>The agent</td><td>Built. One OpenAI call reads the planner PDF and the folder listing and returns scenes, shots, characters and findings. Per-shot questions are <em>not</em> built — the question cards you see are sample data.</td></tr>
+      <tr><td>Rendering</td><td>Built and proven. Two-stage LTX&#8209;2.5 with and without voice, character reference sheets, configurable size and quality.</td></tr>
+      <tr><td>Control</td><td>Built. Approve, take an approval back, redo any clip with a note, pause, stop one, stop all, spending cap, up to 3 renders at once.</td></tr>
+      <tr><td>Saving</td><td>Built. Clips go to <code>outputs/scene-01/S01_SH05.mp4</code> inside the story folder; every take is kept under <code>outputs/scene-01/takes/</code>; progress in <code>outputs/.24fps/run.json</code>.</td></tr>
+      <tr><td>The edit</td><td><strong>Not built.</strong> Joining clips into one film, fades, black shots and trims. This is the biggest open piece.</td></tr>
+    </table>
+
+    <h2>Inputs we expect, and their formats</h2>
+    <p>Everything for one story lives in one folder. Two layouts both work, so you do not have to rearrange what the other tracks give you:</p>
+    <ul class="tight">
+      <li>The shot id in the file name — <code>shot-images/S01_SH01.png</code></li>
+      <li>Or a folder per scene and shot — <code>images/scene-01/shot-01/frame.png</code></li>
+    </ul>
+    <table>
+      <tr><th style="width:21%">Input</th><th style="width:25%">Formats</th><th>Notes</th></tr>
+      <tr>
+        <td><strong>Script</strong><br />the Shot Planner</td>
+        <td><code>.pdf</code></td>
+        <td>One per story. It does not need a text layer — ours is images only, and the model reads the pages as pictures.</td>
+      </tr>
+      <tr>
+        <td><strong>Shot images</strong><br />the first frame</td>
+        <td><code>png jpg jpeg webp bmp tif tiff avif</code></td>
+        <td>One per shot. Ours are 1920×818. The render size is set to 1920×832 so almost nothing is scaled away.</td>
+      </tr>
+      <tr>
+        <td><strong>Character references</strong></td>
+        <td>Same image formats</td>
+        <td>Put them in a folder whose name contains <code>character</code>. The file name becomes the character name, so <code>Shaman_face.png</code> reads as "Shaman face".</td>
+      </tr>
+      <tr>
+        <td><strong>Voice lines</strong></td>
+        <td><code>mp3 wav m4a aac flac ogg opus</code></td>
+        <td>One per speaking shot. Mono is fine — the backend converts to stereo 48&nbsp;kHz, which the model requires.</td>
+      </tr>
+    </table>
+    <div class="note">
+      <strong>Nothing is thrown away by accident.</strong> Anything the model cannot use is marked "not usable"
+      in red on the Assets screen rather than silently ignored, and you untick it so the agent never sees it.
+    </div>
+
+    <h2 class="page">Getting the app running</h2>
+    <p>You need <strong>Node 22</strong> and <strong>Chrome or Edge</strong>. Other browsers cannot save into a folder, so the app refuses to start in them.</p>
+    <ol class="steps">
+      <li>
+        <strong>Get the code and the packages.</strong>
+        <pre>git clone git@github.com:SundaramoorthyAnandh/24fps.git
+cd 24fps/web
+npm install</pre>
+      </li>
+      <li>
+        <strong>Add the render service settings.</strong> Create <code>web/.env.local</code> — the exact path, next to
+        <code>package.json</code>. It is already git-ignored by <code>web/.gitignore</code> (the <code>*.local</code> rule), so it can never
+        be committed by mistake. Put these two lines in it, with the real values, which are shared privately and are
+        <strong>not</strong> in this document:
+        <pre>VITE_RENDER_URL=&lt;the Modal web service address&gt;
+VITE_RENDER_TOKEN=&lt;the private render token&gt;</pre>
+        Both values come from the person who set up Modal. Never paste them into chat, a ticket or a commit.
+      </li>
+      <li>
+        <strong>Start it.</strong>
+        <pre>npm run dev</pre>
+        Open <code>http://localhost:5173</code>. If you change <code>.env.local</code>, stop and start this again — Vite only reads it at startup.
+      </li>
+      <li>
+        <strong>Add your own OpenAI key.</strong> Settings (gear, top right) → OpenAI key → paste → Save → <strong>Test</strong>.
+        Test lists the models your key can reach and picks the best one. The key is saved in your browser only and
+        is sent to OpenAI and nowhere else. It does <em>not</em> go in <code>.env.local</code>.
+      </li>
+      <li>
+        <strong>Make a story.</strong> New story → a name → choose the folder with the script, images and voice lines →
+        allow reading and saving. Then "Check with the agent".
+      </li>
+    </ol>
+    <div class="note warn">
+      <strong>Chrome asks for folder permission once per visit.</strong> After a reload you will see "Allow &lt;folder&gt; again".
+      That is the browser being careful, not a bug.
+    </div>
+
+    <h2>The backend, if you need to touch it</h2>
+    <p>You only need this if you are changing how renders work. The service is already deployed and running.</p>
+    <pre>cd backend
+uv sync
+uv run modal setup          # opens a browser to sign in; saves a key outside the repo</pre>
+    <p>The LTX&#8209;2.5 model files are gated on Hugging Face. Accept the licence at
+      <span class="mono">huggingface.co/Lightricks/LTX-2.5</span>, make a read token, and store it in a Modal secret
+      named <code>huggingface</code> under the key <code>HF_TOKEN</code>. Then, once:</p>
+    <pre>uv run modal run ltx_render.py::download_models   # ~80 GB, about 9 minutes
+uv run modal deploy ltx_render.py</pre>
+    <p>The web service is protected by a private token held in a Modal secret named
+      <code>24fps-render-token</code> under the key <code>RENDER_TOKEN</code>. The same value goes in your
+      <code>web/.env.local</code>. Requests without it get 401.</p>
+
+    <h2>How a render actually works</h2>
+    <ol class="tight">
+      <li>The browser reads the shot's first frame and its voice file from your folder.</li>
+      <li>It posts them to the Modal web service with the prompt, size, frame count, steps and seed.</li>
+      <li>Modal starts a GPU container. <code>ffmpeg</code> scales and crops the frame, and converts the voice to stereo 48&nbsp;kHz.</li>
+      <li>LTX&#8209;2.5 runs in two stages: the first at half size, the second doubling it and refining. With a voice it uses the audio pipeline so lips match; without one, the silent pipeline.</li>
+      <li>The browser polls every few seconds, downloads the finished clip, writes it into your folder and records the cost.</li>
+    </ol>
+    <table>
+      <tr><th style="width:34%">Measured on an H200</th><th>Result</th></tr>
+      <tr><td>1344×576, 3–4 s of video</td><td>about 90 s, $0.11</td></tr>
+      <tr><td>1920×832, 3.4 s, with voice and characters</td><td>113 s, $0.1426</td></tr>
+      <tr><td>Thirteen Sintel shots at 1920×832</td><td>about $1.85 for one pass</td></tr>
+    </table>
+    <p>
+      Twice the pixels cost only a quarter more time, because loading the model dominates. That is also why
+      a 3-second shot costs the same as a 4-second one, and why running three renders at once is nearly free
+      in wall-clock terms.
+    </p>
+
+    <h2>Settings worth knowing</h2>
+    <table>
+      <tr><th style="width:27%">Setting</th><th style="width:16%">Default</th><th>What it does</th></tr>
+      <tr><td>Text size</td><td>Auto</td><td>Follows the screen (12&nbsp;px up to 1920, then 13, 14, 16). The slider fixes it from 10 to 32.</td></tr>
+      <tr><td>Agent model</td><td><code>gpt-6.2-sol</code></td><td>"Test" lists what your key can reach and recommends one.</td></tr>
+      <tr><td>Render size</td><td>1920×832</td><td>Four sizes up to 4K-wide. Must divide by 64, which is why none is exactly 2.35:1.</td></tr>
+      <tr><td>Steps</td><td>30</td><td>Denoising steps in stage one. Higher is better and slower.</td></tr>
+      <tr><td>Renders at once</td><td>3</td><td>The rest queue. Each gets its own GPU, so cost per clip is unchanged.</td></tr>
+      <tr><td>Spending cap</td><td>$5 per run</td><td>The queue stops before the render that would pass it. Only counts renders this app starts.</td></tr>
+      <tr><td>Human in the loop</td><td>On</td><td>The global switch wins; under it, each of the four steps has its own.</td></tr>
+      <tr><td>Automatic retries</td><td>2</td><td>After an AI review finds a problem. The review itself is not built yet.</td></tr>
+    </table>
+    <div class="note warn">
+      <strong>The app's cap cannot see spending from outside the app.</strong> A render started from a terminal does
+      not count against it. Set a spend limit in the Modal dashboard (Settings → Usage and Billing) — that is the
+      only thing that catches everything.
+    </div>
+
+    <h2 class="page">Where to start work</h2>
+    <h3>Junior 1 — the edit step</h3>
+    <p>
+      This is the clearest missing piece and it does not depend on anyone else. When two or more clips are approved,
+      join them into one film in shot order, then handle black shots and fades.
+    </p>
+    <p>
+      <strong>Do it in the browser, not on Modal.</strong> Every clip we produce is H.264 High profile with AAC stereo
+      at 48&nbsp;kHz — I checked five of them — so clips rendered at the same size can be joined by copying the
+      encoded data straight through, with no re-encoding and no quality loss. The recommended tool is
+      <code>@ffmpeg/ffmpeg</code> 0.12.15 with the <em>single-thread</em> core <code>@ffmpeg/core</code> 0.12.10,
+      using the concat demuxer with <code>-c copy</code>. The single-thread core matters: the multi-thread one needs
+      <code>SharedArrayBuffer</code> and special HTTP headers, and we want neither. Load it only when the Stitch
+      button is pressed, and self-host the files rather than pulling them from a CDN.
+    </p>
+    <p>
+      Two traps. Clips of <em>different</em> sizes cannot be copied — they need re-encoding, so either refuse with a
+      clear message or scale. And the button should stay disabled until at least two clips are approved.
+    </p>
+    <h3>Junior 2 — per-shot questions</h3>
+    <p>
+      The agent reads the script and checks the folder, but it never asks anything. The question cards on screen are
+      sample data. The work is a second OpenAI call per shot that asks only what the planner leaves genuinely
+      unclear, with a suggested answer, and feeds the answers into the prompt. The shapes already exist in
+      <code>web/src/types.ts</code> (<code>Question</code>) and the plumbing in <code>store/run.ts</code>
+      (<code>answerQuestion</code>).
+    </p>
+    <h3>Senior</h3>
+    <p>
+      The agent's consistency (same inputs must give the same shot list), the demo run end to end, and the
+      submission. Also the unresolved risk below.
+    </p>
+
+    <h2>Known gaps and risks — read this part</h2>
+    <ul>
+      <li><strong>The agent has never run against a real planner PDF.</strong> The code path is written and type-checked but unproven. This is the first thing to test.</li>
+      <li><strong>Voice now goes into every render.</strong> Until tonight only on-screen speakers got their voice, so most clips came out silent. Now every shot with a voice line sends it, and the prompt tells the model whether a mouth should move. <em>This has not been rendered yet</em> — watch <code>S01_SH01</code>, where only an arm enters frame while the shaman speaks. If a face starts mouthing words, that is the failure.</li>
+      <li><strong>No edit step</strong>, so there is no finished film yet, only clips.</li>
+      <li><strong>Draft prompts can mention people who are not in frame</strong>, which makes the model draw them. The agent is told not to, but check prompts before approving.</li>
+      <li><strong>Credit.</strong> About $27.80 of Modal credit was left at the time of writing. A full pass is about $1.85, so there is room, but a hung render can waste real money — there is now a 20-minute limit on each.</li>
+    </ul>
+
+    <h2>Rules we are keeping</h2>
+    <ul class="tight">
+      <li><strong>No key is ever committed.</strong> OpenAI key in the browser, Modal key in your home folder, Hugging Face token in a Modal secret, render token in <code>.env.local</code> and a Modal secret.</li>
+      <li><strong>A person approves before anything expensive.</strong> It can be switched off, but that is a deliberate choice with a warning, not a default.</li>
+      <li><strong>Nothing is overwritten.</strong> A redo keeps the previous take.</li>
+      <li><strong>Input files are never moved or changed.</strong> We only write into <code>outputs/</code> inside the story folder.</li>
+    </ul>
+
+    <footer>
+      24fps — Gyan Builds AI Matrix, Track 4 (Video). Every decision in this document, with the reasoning and the
+      measurements behind it, is recorded in <code>docs/flow.md</code>.
+    </footer>
+  </body>
+</html>

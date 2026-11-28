@@ -1,0 +1,154 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+@import "@xyflow/react/style.css";
+
+/*
+ * 24fps dark neon theme (docs/flow.md, decision 27).
+ * Flat neon colour on near-black. No glow, no gradients, no blur.
+ * Dark only, so :root holds the dark values directly.
+ */
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-heading: var(--font-sans);
+  --font-sans: "Geist Variable", system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+
+  /* Our own palette, usable as bg-canvas, text-neon, border-line and so on */
+  --color-canvas: var(--fps-canvas);
+  --color-surface: var(--fps-surface);
+  --color-raised: var(--fps-raised);
+  --color-line: var(--fps-line);
+  --color-text-1: var(--fps-text-1);
+  --color-text-2: var(--fps-text-2);
+  --color-text-3: var(--fps-text-3);
+  --color-neon: var(--fps-neon);
+  --color-run: var(--fps-run);
+  --color-err: var(--fps-err);
+
+  /* shadcn's names, mapped onto the same palette */
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+}
+
+:root {
+  color-scheme: dark;
+
+  --fps-canvas: #0a0b0d;
+  --fps-surface: #111317;
+  --fps-raised: #171a1f;
+  --fps-line: #262a31;
+  --fps-text-1: #e8eaed;
+  --fps-text-2: #9aa1ac;
+  --fps-text-3: #5f6670;
+  --fps-neon: #c8ff3d; /* main action, focus, "needs you" */
+  --fps-run: #3de0ff; /* a step working right now */
+  --fps-err: #ff4d8d; /* a failed step */
+
+  --background: var(--fps-canvas);
+  --foreground: var(--fps-text-1);
+  --card: var(--fps-raised);
+  --card-foreground: var(--fps-text-1);
+  --popover: var(--fps-raised);
+  --popover-foreground: var(--fps-text-1);
+  --primary: var(--fps-neon);
+  --primary-foreground: var(--fps-canvas);
+  --secondary: var(--fps-raised);
+  --secondary-foreground: var(--fps-text-1);
+  --muted: var(--fps-surface);
+  --muted-foreground: var(--fps-text-2);
+  --accent: #1e2229; /* shadcn's hover background, not our neon accent */
+  --accent-foreground: var(--fps-text-1);
+  --destructive: var(--fps-err);
+  --border: var(--fps-line);
+  --input: var(--fps-line);
+  --ring: var(--fps-neon);
+  --radius: 0.5rem;
+
+  /* React Flow, mapped onto the palette */
+  --xy-background-color: var(--fps-canvas);
+  --xy-background-pattern-dots-color: #1f232a;
+  --xy-edge-stroke: #3a3f48;
+  --xy-edge-stroke-width: 1;
+  --xy-edge-stroke-selected: var(--fps-text-2);
+  --xy-node-border-radius: var(--radius);
+  --xy-minimap-background-color: var(--fps-surface);
+  --xy-minimap-mask-background-color: rgb(10 11 13 / 70%);
+  --xy-minimap-node-background-color: var(--fps-line);
+  --xy-controls-button-background-color: var(--fps-raised);
+  --xy-controls-button-background-color-hover: #1e2229;
+  --xy-controls-button-color: var(--fps-text-2);
+  --xy-controls-button-color-hover: var(--fps-text-1);
+  --xy-controls-button-border-color: var(--fps-line);
+  --xy-controls-box-shadow: none;
+  --xy-attribution-background-color: transparent;
+}
+
+/* Text size is yours to set (Settings, "Text size"): the app writes the root
+ * size here from it. This value matches the 12 px default, for the moment
+ * before the saved setting is read. */
+html {
+  font-size: 16px;
+}
+
+/* The slider and the file checkboxes: no custom track, just the accent colour. */
+input[type="range"],
+input[type="checkbox"] {
+  accent-color: var(--fps-neon);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+  html {
+    @apply font-sans;
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+}
+
+/* Numbers, timers, costs and shot names line up in Geist Mono. */
+.tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Keep React Flow's attribution quiet rather than hidden. */
+.react-flow__attribution a {
+  color: var(--fps-text-3);
+}

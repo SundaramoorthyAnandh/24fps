@@ -1,0 +1,758 @@
+import { create } from "zustand"
+import { SAMPLE_VERSION, sintelProject } from "@/data/sintel"
+import type { CastMember, Project, Shot, StepId, StepStatus, Seen } from "@/types"
+import { STEPS } from "@/types"
+import { loadRun, newRunFile, saveRun, type CostLine, type RunFile } from "@/lib/runFile"
+import {
+  folderAccess,
+  listFiles,
+  pickProjectFolder,
+  readFile,
+  requestFolderAccess,
+  savedProjectFolder,
+  writeFile,
+  type Access,
+} from "@/lib/folder"
+import { buildSheet, sheetPictures } from "@/lib/cast"
+import { framesFor, promptFor, recipeLength, speaksOnScreen, voiceRouting } from "@/lib/recipe"
+import {
+  cancelRender,
+  estimatedDollars,
+  renderStatus,
+  renderVideo,
+  startRender as startRenderJob,
+  type JobStatus,
+  type ServiceConfig,
+} from "@/lib/renderService"
+import { stopsFor, useSettings } from "@/store/settings"
+
+/*
+ * The current run and its orchestrator (docs/flow.md, "The flow").
+ *
+ * - Approving a recipe queues the shot's render. Up to 3 run at once (Settings)
+ *   (overlap comes later); the next queued shot starts when it finishes.
+ * - Running renders are checked every few seconds. A finished clip is saved to
+ *   outputs/scene-XX/<shot>.mp4 in the project folder and its cost recorded.
+ * - Pause: running renders finish, nothing new starts. Stop: cancels one
+ *   render on Modal. Stop all now: cancels every running render and pauses.
+ * - A step whose stop switch is off goes ahead on its own.
+ *
+ * Saved to outputs/.24fps/run.json in the project folder, including the IDs of
+ * renders still running, so a reload picks them up again.
+ */
+
+interface RunState {
+  project: Project
+  /** True while the run is the built-in sample. */
+  isSample: boolean
+  costs: CostLine[]
+  /** Shot id → render job id on Modal, for renders still running. */
+  renderJobs: Record<string, string>
+  selectedShotId: string | null
+  /** Pause: running renders finish, nothing new starts. */
+  paused: boolean
+  /** The last problem talking to the render service, shown in the top bar. */
+  serviceError: string | null
+  /** Set when the spending cap stopped the queue; cleared on resume. */
+  capReached: string | null
+  /** Queued shots the person let past the spending cap. Not saved: a reload asks again. */
+  pastCap: string[]
+
+  folder: FileSystemDirectoryHandle | null
+  folderName: string | null
+  access: Access | "none"
+  lastSavedAt: string | null
+  saveError: string | null
+  /** File name → every path with that name in the project folder. Null until scanned. */
+  media: Record<string, string[]> | null
+  /** Every file in the folder, as relative paths. Null until scanned. */
+  paths: string[] | null
+
+  selectShot: (id: string | null) => void
+  setStep: (shotId: string, step: StepId, status: StepStatus) => void
+  answerQuestion: (shotId: string, questionId: string, answer: string) => void
+  setPrompt: (shotId: string, prompt: string | undefined) => void
+  approveRecipe: (shotId: string) => void
+  approveClip: (shotId: string) => void
+  /** Take a clip's approval back; the clip stays and waits for review again. */
+  unapproveClip: (shotId: string) => void
+  /** Render the shot again with this prompt. The current clip is kept as a take. */
+  redoClip: (shotId: string, redo: { prompt: string; instruction?: string; newSeed: boolean }) => Promise<void>
+  /** Make an earlier take the shot's clip again; it waits for review. */
+  switchTake: (shotId: string, n: number) => Promise<void>
+  /** Leave a queued, stopped or failed render: back to the clip if there is one, else to the recipe. */
+  stepBack: (shotId: string) => void
+  renderAgain: (shotId: string) => void
+  stopRender: (shotId: string) => Promise<void>
+  stopAll: () => Promise<void>
+  /** Start whatever is queued and allowed to start now. */
+  startQueued: () => void
+  /** Let the shots waiting now render past the spending cap; later ones meet it again. */
+  carryOnPastCap: () => void
+  pause: () => void
+  resume: () => void
+  setVoiceSeconds: (shotId: string, seconds: number) => void
+  /** Save the story's characters and who is seen in each shot. Progress is kept. */
+  setCast: (cast: CastMember[], seen: Record<string, Seen[]>) => void
+  setSeen: (shotId: string, seen: Seen[]) => void
+  /** Replace the run with the shot list the agent read from the script. */
+  loadProject: (project: Project) => void
+  resetSample: () => void
+  /** Re-check the step switches and let any step whose switch is off go ahead. */
+  applySwitches: () => void
+
+  /** A file from the project folder by name, e.g. "S01_SH01.png"; undefined if it isn't there. */
+  mediaFile: (name: string) => Promise<File | undefined>
+  /** A file from the project folder by its path, e.g. "outputs/scene-01/S01_SH10.mp4". */
+  projectFile: (path: string) => Promise<File | undefined>
+
+  restoreFolder: () => Promise<void>
+  chooseFolder: () => Promise<void>
+  allowFolderAgain: () => Promise<void>
+  /** Open a story's folder (screen 1 picks it; the run then reads and saves there). */
+  openStoryFolder: (handle: FileSystemDirectoryHandle) => Promise<void>
+}
+
+let saveTimer: ReturnType<typeof setTimeout> | undefined
+let pollTimer: ReturnType<typeof setInterval> | undefined
+let polling = false
+const POLL_MS = 5000
+
+const fmtTime = (s: number) => `${Math.floor(s / 60)}m ${String(Math.round(s % 60)).padStart(2, "0")}s`
+const isQueued = (shot: Shot) => shot.steps.render.state === "idle" && (shot.steps.render.note ?? "").startsWith("Queued")
+const sceneFolder = (shot: Shot) => `scene-${shot.sceneId.replace(/^S/, "")}`
+const takePath = (shot: Shot, n: number) => `outputs/${sceneFolder(shot)}/takes/${shot.id}_take${n}.mp4`
+const DEFAULT_SEED = 42
+
+function serviceConfig(): ServiceConfig {
+  const s = useSettings.getState()
+  return { url: s.renderUrl, token: s.renderToken }
+}
+
+export const useRun = create<RunState>()((set, get) => {
+  // ------------------------------------------------------------------ saving
+
+  function toRunFile(): RunFile {
+    const { project, costs, renderJobs, isSample } = get()
+    return {
+      ...newRunFile(project),
+      costs,
+      renderJobs,
+      kind: isSample ? "sample" : "real",
+      sampleVersion: isSample ? SAMPLE_VERSION : undefined,
+    }
+  }
+
+  function scheduleSave() {
+    const { folder, access } = get()
+    if (!folder || access !== "granted") return
+    clearTimeout(saveTimer)
+    saveTimer = setTimeout(async () => {
+      try {
+        await saveRun(folder, toRunFile())
+        set({ lastSavedAt: new Date().toISOString(), saveError: null })
+      } catch (err) {
+        set({ saveError: err instanceof Error ? err.message : String(err) })
+      }
+    }, 1000)
+  }
+
+  function updateShot(shotId: string, change: (shot: Shot) => Shot) {
+    set((s) => ({
+      project: { ...s.project, shots: s.project.shots.map((x) => (x.id === shotId ? change(x) : x)) },
+    }))
+    scheduleSave()
+  }
+
+  function setSteps(shotId: string, steps: Partial<Record<StepId, StepStatus>>, extra: Partial<Shot> = {}) {
+    updateShot(shotId, (shot) => ({ ...shot, ...extra, steps: { ...shot.steps, ...steps } }))
+  }
+
+  function addCost(shotId: string, status: JobStatus, what: string) {
+    if (status.cost_usd === undefined) return
+    const line: CostLine = {
+      at: new Date().toISOString(),
+      shotId,
+      kind: "modal",
+      what,
+      gpuSeconds: status.seconds,
+      dollars: status.cost_usd,
+    }
+    set((s) => ({ costs: [...s.costs, line] }))
+    scheduleSave()
+  }
+
+  function dropJob(shotId: string) {
+    set((s) => {
+      const renderJobs = { ...s.renderJobs }
+      delete renderJobs[shotId]
+      return { renderJobs }
+    })
+    scheduleSave()
+  }
+
+  const shotById = (id: string) => get().project.shots.find((x) => x.id === id)
+
+  /**
+   * A clip rendered before takes were kept has no copy of its own, and the next
+   * render would write over it. Copy it to takes/ first. Throws if it can't.
+   */
+  async function keepCurrentClip(shotId: string, promptKnown: boolean) {
+    const shot = shotById(shotId)
+    const { folder } = get()
+    if (!shot?.clip || (shot.takes?.length ?? 0) > 0) return
+    const file = await get().projectFile(shot.clip)
+    if (!file || !folder) return // deleted or moved by hand: nothing left to keep
+    const path = takePath(shot, 1)
+    await writeFile(folder, path, file)
+    const dollars = get().costs.filter((c) => c.shotId === shotId && c.what === "render").pop()?.dollars
+    const take = {
+      n: 1,
+      path,
+      prompt: promptKnown ? promptFor(shot, get().project) : undefined,
+      seed: shot.seed ?? DEFAULT_SEED,
+      dollars,
+      at: new Date(file.lastModified).toISOString(),
+    }
+    updateShot(shotId, (x) => ({ ...x, takes: [take], take: 1 }))
+  }
+
+  // ------------------------------------------------------------------ rendering
+
+  /** Start queued renders until as many are running as Settings allows. */
+  function pump() {
+    for (;;) {
+      const { paused, project } = get()
+      if (paused) return
+      const running = runningCount(project)
+      if (running >= useSettings.getState().rendersAtOnce) return
+      if (!project.shots.some(isQueued)) return
+      const { pastCap } = get()
+      const stop = overCap(running)
+      // Over the cap, only shots the person let past it may start.
+      const next = project.shots.find((x) => isQueued(x) && (!stop || pastCap.includes(x.id)))
+      if (!next) {
+        // Renders still going may come in cheaper than we set aside for them,
+        // so look again when one finishes.
+        if (running > 0) return
+        // Nothing starts until the person raises the cap or clears it.
+        set({ paused: true, capReached: stop })
+        for (const shot of get().project.shots) {
+          if (isQueued(shot)) setSteps(shot.id, { render: { state: "idle", note: "Queued (paused)" } })
+        }
+        return
+      }
+      // Taken out of the queue before anything is awaited, so a second approval
+      // in the same moment can't start this shot twice.
+      setSteps(next.id, { render: { state: "running", startedAt: Date.now(), note: "Starting" } })
+      set({ pastCap: pastCap.filter((id) => id !== next.id) })
+      void startRender(next.id)
+    }
+  }
+
+  /** The reason the next render must not start, or null if it may. */
+  function overCap(running: number): string | null {
+    const { spendingCap, renderSize } = useSettings.getState()
+    if (spendingCap === null) return null
+    const spent = runCost(get().costs)
+    const next = estimatedDollars(renderSize[0], renderSize[1])
+    // Renders still going haven't been billed yet: set their cost aside.
+    if (spent + running * next + next <= spendingCap) return null
+    return `Spending cap reached: $${spent.toFixed(2)} spent of $${spendingCap.toFixed(
+      2,
+    )}, and the next render is about $${next.toFixed(2)}. Raise the cap in Settings and resume, or carry on anyway.`
+  }
+
+  async function startRender(shotId: string) {
+    const shot = shotById(shotId)
+    if (!shot) return
+    const { project } = get()
+    const fail = (note: string) => {
+      setSteps(shotId, { render: { state: "failed", note } })
+      pump()
+    }
+
+    const image = shot.image ? await get().mediaFile(shot.image) : undefined
+    if (!image) return fail("First frame not found in the project folder")
+    const routing = voiceRouting(shot)
+    const audio = routing === "in" && shot.voice ? await get().mediaFile(shot.voice.file) : undefined
+    // Lip-sync needs the voice; an off-screen voice is sound we would like
+    // but can live without, so a missing file only stops the first case.
+    if (routing === "in" && !audio && speaksOnScreen(shot))
+      return fail("Voice line not found in the project folder")
+
+    const pictures: File[] = []
+    for (const path of sheetPictures(shot, project)) {
+      const file = await get().mediaFile(path)
+      if (!file) return fail(`Character picture not found: ${path}`)
+      pictures.push(file)
+    }
+
+    // Size and steps are a Settings choice, so changing them applies to the
+    // next render without rebuilding the shot list.
+    const { renderSize, renderSteps } = useSettings.getState()
+    const [width, height] = renderSize
+    const length = recipeLength(shot)
+    try {
+      const job = await startRenderJob(serviceConfig(), {
+        shotId,
+        image,
+        audio,
+        reference: pictures.length ? await buildSheet(pictures, width, height) : undefined,
+        prompt: promptFor(shot, project),
+        width,
+        height,
+        numFrames: framesFor(length.seconds, project.fps),
+        seed: shot.seed ?? DEFAULT_SEED,
+        steps: renderSteps,
+      })
+      set((s) => ({ renderJobs: { ...s.renderJobs, [shotId]: job.job_id }, serviceError: null }))
+      setSteps(shotId, { render: { state: "running", startedAt: Date.now() } })
+      ensurePolling()
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      set({ serviceError: message })
+      fail(message)
+    }
+  }
+
+  async function finishRender(shotId: string, status: JobStatus) {
+    const { folder } = get()
+    if (!shotById(shotId)) return
+    if (!folder || get().access !== "granted") {
+      set({ serviceError: "The clip is ready, but the project folder needs to be allowed again to save it." })
+      return // keep the job so it is collected once the folder is allowed
+    }
+    const blob = await renderVideo(serviceConfig(), status.job_id)
+    await keepCurrentClip(shotId, false)
+    const shot = shotById(shotId)
+    if (!shot) return
+    const path = `outputs/${sceneFolder(shot)}/${shot.id}.mp4`
+    const n = Math.max(0, ...(shot.takes ?? []).map((t) => t.n)) + 1
+    const take = {
+      n,
+      path: takePath(shot, n),
+      prompt: promptFor(shot, get().project),
+      seed: shot.seed ?? DEFAULT_SEED,
+      instruction: shot.instruction,
+      dollars: status.cost_usd,
+      at: new Date().toISOString(),
+    }
+    await writeFile(folder, take.path, blob)
+    await writeFile(folder, path, blob)
+    addCost(shotId, status, "render")
+    dropJob(shotId)
+    const review = stopsFor(useSettings.getState(), "clipReview")
+    setSteps(
+      shotId,
+      {
+        render: { state: "done", note: fmtTime(status.seconds ?? 0) },
+        review: review ? { state: "waiting", note: "Your call" } : { state: "done", note: "Approved (switch off)" },
+        save: review ? { state: "idle" } : { state: "done", note: sceneFolder(shot) },
+      },
+      { clip: path, takes: [...(shot.takes ?? []), take], take: n, instruction: undefined, held: undefined },
+    )
+    pump()
+  }
+
+  async function tick() {
+    if (polling) return
+    polling = true
+    try {
+      const jobs = Object.entries(get().renderJobs)
+      if (jobs.length === 0) {
+        clearInterval(pollTimer)
+        pollTimer = undefined
+        return
+      }
+      for (const [shotId, jobId] of jobs) {
+        try {
+          const status = await renderStatus(serviceConfig(), jobId)
+          set({ serviceError: null })
+          if (status.state === "running") continue
+          if (status.state === "done") await finishRender(shotId, status)
+          else {
+            addCost(shotId, status, status.state === "stopped" ? "render (stopped)" : "render (failed)")
+            dropJob(shotId)
+            setSteps(shotId, {
+              render:
+                status.state === "stopped"
+                  ? { state: "stopped", note: `Stopped after ${fmtTime(status.seconds ?? 0)}` }
+                  : { state: "failed", note: (status.error || "Render failed").split("\n").filter(Boolean).pop()?.slice(0, 80) },
+            })
+            pump()
+          }
+        } catch (err) {
+          set({ serviceError: err instanceof Error ? err.message : String(err) })
+        }
+      }
+    } finally {
+      polling = false
+    }
+  }
+
+  function ensurePolling() {
+    if (pollTimer) return
+    pollTimer = setInterval(() => void tick(), POLL_MS)
+    void tick()
+  }
+
+  // ------------------------------------------------------------------ folder
+
+  async function scanMedia(handle: FileSystemDirectoryHandle) {
+    try {
+      const paths = await listFiles(handle)
+      const media: Record<string, string[]> = {}
+      for (const path of paths) {
+        const name = path.split("/").pop()!
+        ;(media[name] ??= []).push(path)
+      }
+      set({ media, paths })
+    } catch {
+      set({ media: {}, paths: [] })
+    }
+  }
+
+  async function openFolder(handle: FileSystemDirectoryHandle, access: Access) {
+    set({ folder: handle, folderName: handle.name, access, media: null, paths: null })
+    if (access !== "granted") return
+    await scanMedia(handle)
+    const saved = await loadRun(handle)
+    // Files saved before "kind" existed were always the sample; replace them, and
+    // any sample saved by an older version of the sample data.
+    const outdatedSample =
+      saved !== undefined &&
+      (saved.kind === undefined || (saved.kind === "sample" && saved.sampleVersion !== SAMPLE_VERSION))
+    if (saved && !outdatedSample) {
+      set({
+        project: saved.project,
+        isSample: saved.kind === "sample",
+        costs: saved.costs,
+        renderJobs: saved.renderJobs,
+        lastSavedAt: saved.savedAt,
+      })
+    } else {
+      set({ project: sintelProject, isSample: true, costs: [], renderJobs: {} })
+      scheduleSave()
+    }
+    // Closed between "Starting" and getting a job ID: nothing to follow, and it
+    // would hold one of the render places forever.
+    for (const shot of get().project.shots) {
+      if (shot.steps.render.state === "running" && !get().renderJobs[shot.id]) {
+        setSteps(shot.id, { render: { state: "stopped", note: "Interrupted while starting" } })
+      }
+    }
+    // Pick up renders that were running when the app was closed.
+    if (Object.keys(get().renderJobs).length > 0) ensurePolling()
+    get().applySwitches()
+    pump()
+  }
+
+  // ------------------------------------------------------------------ actions
+
+  return {
+    project: sintelProject,
+    isSample: true,
+    costs: [],
+    renderJobs: {},
+    selectedShotId: null,
+    paused: false,
+    serviceError: null,
+    capReached: null,
+    pastCap: [],
+
+    folder: null,
+    folderName: null,
+    access: "none",
+    lastSavedAt: null,
+    saveError: null,
+    media: null,
+    paths: null,
+
+    selectShot: (selectedShotId) => set({ selectedShotId }),
+
+    setStep: (shotId, step, status) => setSteps(shotId, { [step]: status }),
+
+    answerQuestion: (shotId, questionId, answer) => {
+      updateShot(shotId, (shot) => {
+        const questions = (shot.questions ?? []).map((q) => (q.id === questionId ? { ...q, answer } : q))
+        const left = questions.filter((q) => q.answer === undefined).length
+        const steps = { ...shot.steps }
+        if (left > 0) {
+          steps.ask = { state: "waiting", note: `${left} question${left > 1 ? "s" : ""}` }
+        } else {
+          steps.ask = { state: "done", note: "Answered" }
+          steps.recipe = { state: "waiting", note: "Your call" }
+        }
+        return { ...shot, questions, steps }
+      })
+      get().applySwitches()
+    },
+
+    setPrompt: (shotId, prompt) => updateShot(shotId, (shot) => ({ ...shot, prompt })),
+
+    approveRecipe: (shotId) => {
+      setSteps(
+        shotId,
+        {
+          recipe: { state: "done", note: "Approved" },
+          render: { state: "idle", note: get().paused ? "Queued (paused)" : "Queued" },
+        },
+        { held: undefined },
+      )
+      pump()
+    },
+
+    approveClip: (shotId) => {
+      const shot = shotById(shotId)
+      if (!shot) return
+      setSteps(
+        shotId,
+        {
+          review: { state: "done", note: "Approved" },
+          save: { state: "done", note: sceneFolder(shot) },
+        },
+        { held: undefined },
+      )
+    },
+
+    unapproveClip: (shotId) =>
+      setSteps(
+        shotId,
+        { review: { state: "waiting", note: "Approval taken back" }, save: { state: "idle" } },
+        { held: true },
+      ),
+
+    redoClip: async (shotId, { prompt, instruction, newSeed }) => {
+      try {
+        await keepCurrentClip(shotId, true)
+      } catch {
+        set({ serviceError: "Couldn't keep a copy of the current clip, so the redo didn't start. Allow the folder again." })
+        return
+      }
+      const shot = shotById(shotId)
+      if (!shot) return
+      const seeds = (shot.takes ?? []).map((t) => t.seed)
+      const seed = newSeed ? Math.max(DEFAULT_SEED, shot.seed ?? DEFAULT_SEED, ...seeds) + 1 : shot.seed
+      setSteps(
+        shotId,
+        { render: { state: "idle", note: "Queued: redo" }, review: { state: "idle" }, save: { state: "idle" } },
+        { prompt, seed, instruction, held: undefined },
+      )
+      pump()
+    },
+
+    switchTake: async (shotId, n) => {
+      const shot = shotById(shotId)
+      const { folder } = get()
+      const take = shot?.takes?.find((t) => t.n === n)
+      if (!shot?.clip || !take || !folder) return
+      const file = await get().projectFile(take.path)
+      if (!file) return set({ serviceError: `${take.path} isn't in the folder any more.` })
+      try {
+        await writeFile(folder, shot.clip, file)
+      } catch {
+        return set({ serviceError: "Couldn't write the clip. Allow the folder again." })
+      }
+      setSteps(
+        shotId,
+        { review: { state: "waiting", note: `Take ${n}` }, save: { state: "idle" } },
+        { take: n, prompt: take.prompt ?? shot.prompt, seed: take.seed, held: true },
+      )
+    },
+
+    stepBack: (shotId) => {
+      const shot = shotById(shotId)
+      if (!shot || shot.steps.render.state === "running") return
+      set({ pastCap: get().pastCap.filter((id) => id !== shotId) })
+      if (shot.clip) {
+        // The redo didn't happen: show the clip again, with the prompt that made it.
+        const take = shot.takes?.find((t) => t.n === shot.take)
+        setSteps(
+          shotId,
+          { render: { state: "done", note: "Redo not rendered" }, review: { state: "waiting", note: "Your call" } },
+          { prompt: take?.prompt ?? shot.prompt, seed: take?.seed ?? shot.seed, instruction: undefined, held: true },
+        )
+      } else {
+        setSteps(
+          shotId,
+          { recipe: { state: "waiting", note: "Your call" }, render: { state: "idle" } },
+          { held: true },
+        )
+      }
+    },
+
+    renderAgain: (shotId) => {
+      setSteps(shotId, { render: { state: "idle", note: "Queued" }, review: { state: "idle" }, save: { state: "idle" } })
+      pump()
+    },
+
+    stopRender: async (shotId) => {
+      const jobId = get().renderJobs[shotId]
+      if (!jobId) {
+        setSteps(shotId, { render: { state: "stopped", note: "Stopped" } })
+        return
+      }
+      try {
+        const status = await cancelRender(serviceConfig(), jobId)
+        addCost(shotId, status, "render (stopped)")
+        dropJob(shotId)
+        setSteps(shotId, { render: { state: "stopped", note: `Stopped after ${fmtTime(status.seconds ?? 0)}` } })
+        set({ serviceError: null })
+      } catch (err) {
+        set({ serviceError: err instanceof Error ? err.message : String(err) })
+      }
+      pump()
+    },
+
+    stopAll: async () => {
+      set({ paused: true })
+      const running = Object.keys(get().renderJobs)
+      for (const shotId of running) await get().stopRender(shotId)
+    },
+
+    startQueued: () => pump(),
+
+    carryOnPastCap: () => {
+      set({ pastCap: get().project.shots.filter(isQueued).map((x) => x.id) })
+      get().resume()
+    },
+
+    pause: () => set({ paused: true }),
+
+    resume: () => {
+      set({ paused: false, capReached: null })
+      for (const shot of get().project.shots) {
+        if (shot.steps.render.note === "Queued (paused)") setSteps(shot.id, { render: { state: "idle", note: "Queued" } })
+      }
+      pump()
+    },
+
+    setVoiceSeconds: (shotId, seconds) => {
+      const shot = shotById(shotId)
+      if (!shot?.voice || shot.voice.seconds === seconds) return
+      updateShot(shotId, (x) => (x.voice ? { ...x, voice: { ...x.voice, seconds } } : x))
+    },
+
+    setCast: (cast, seen) => {
+      set((s) => ({
+        project: { ...s.project, cast, shots: s.project.shots.map((x) => ({ ...x, seen: seen[x.id] ?? [] })) },
+      }))
+      scheduleSave()
+    },
+
+    setSeen: (shotId, seen) => updateShot(shotId, (shot) => ({ ...shot, seen })),
+
+    loadProject: (project) => {
+      // Costs already spent stay on the bill; renders are tied to shot ids
+      // that may have changed, so their tracking starts again.
+      set({ project, isSample: false, selectedShotId: null, renderJobs: {} })
+      scheduleSave()
+      get().applySwitches()
+    },
+
+    resetSample: () => {
+      set({ project: sintelProject, isSample: true, costs: [], renderJobs: {}, selectedShotId: null, paused: false })
+      scheduleSave()
+    },
+
+    applySwitches: () => {
+      const settings = useSettings.getState()
+      for (const shot of get().project.shots) {
+        if (shot.steps.ask.state === "waiting" && !stopsFor(settings, "questions")) {
+          for (const q of shot.questions ?? []) {
+            if (q.answer === undefined) get().answerQuestion(shot.id, q.id, q.options[q.suggested])
+          }
+        }
+      }
+      for (const shot of get().project.shots) {
+        if (shot.held) continue // the person took this one back; only they approve it again
+        if (shot.steps.recipe.state === "waiting" && !stopsFor(settings, "recipe")) get().approveRecipe(shot.id)
+        if (shot.steps.review.state === "waiting" && !stopsFor(settings, "clipReview")) get().approveClip(shot.id)
+      }
+    },
+
+    mediaFile: async (name) => {
+      const { folder, media, access, project } = get()
+      if (!folder || access !== "granted") return undefined
+      // The agent answers with a full path inside the folder; the sample data
+      // and the planner use bare file names.
+      if (name.includes("/")) {
+        try {
+          return await readFile(folder, name)
+        } catch {
+          return undefined
+        }
+      }
+      const paths = media?.[name]
+      if (!paths?.length) return undefined
+      // The Drive samples reuse names across stories (S01_SH01.png exists for
+      // Sintel and for Bunny), so prefer a path that mentions this project.
+      const hint = project.title.split(/[\s:]/)[0].toLowerCase()
+      const path = paths.find((p) => p.toLowerCase().includes(hint)) ?? paths[0]
+      try {
+        return await readFile(folder, path)
+      } catch {
+        return undefined
+      }
+    },
+
+    projectFile: async (path) => {
+      const { folder, access } = get()
+      if (!folder || access !== "granted") return undefined
+      try {
+        return await readFile(folder, path)
+      } catch {
+        return undefined
+      }
+    },
+
+    restoreFolder: async () => {
+      const handle = await savedProjectFolder()
+      if (!handle) return
+      await openFolder(handle, await folderAccess(handle))
+    },
+
+    chooseFolder: async () => {
+      const handle = await pickProjectFolder()
+      await openFolder(handle, await folderAccess(handle))
+    },
+
+    allowFolderAgain: async () => {
+      const { folder } = get()
+      if (!folder) return
+      await openFolder(folder, await requestFolderAccess(folder))
+    },
+
+    openStoryFolder: async (handle) => {
+      let access = await folderAccess(handle)
+      if (access === "prompt") access = await requestFolderAccess(handle)
+      await openFolder(handle, access)
+    },
+  }
+})
+
+// A switch turned off lets waiting steps go ahead straight away.
+useSettings.subscribe((s, prev) => {
+  if (s.humanInTheLoop !== prev.humanInTheLoop || s.stops !== prev.stops) useRun.getState().applySwitches()
+  if (s.rendersAtOnce > prev.rendersAtOnce) useRun.getState().startQueued()
+})
+
+/** Every step waiting for the person, oldest shot first. */
+export function waitingItems(project: Project): { shotId: string; step: StepId; note?: string }[] {
+  const items: { shotId: string; step: StepId; note?: string }[] = []
+  for (const shot of project.shots) {
+    for (const step of STEPS) {
+      if (shot.steps[step].state === "waiting") items.push({ shotId: shot.id, step, note: shot.steps[step].note })
+    }
+  }
+  return items
+}
+
+export function runCost(costs: CostLine[]): number {
+  return costs.reduce((sum, c) => sum + c.dollars, 0)
+}
+
+export const queuedCount = (project: Project) => project.shots.filter(isQueued).length
+
+export const runningCount = (project: Project) => project.shots.filter((x) => x.steps.render.state === "running").length
