@@ -1,9 +1,9 @@
-import type { Project, Shot } from "@/types"
+import type { Project, Question, Shot } from "@/types"
 
 /*
  * The recipe for one shot, worked out from the planner and the person's
  * answers (docs/flow.md, "Recipe"). The prompt here is a draft built from the
- * planner; the agent writes the real one once it is connected.
+ * planner and those answers; the person can edit it before it renders.
  */
 
 export type VoiceRouting = "in" | "after" | "none"
@@ -50,6 +50,42 @@ export function recipeLength(shot: Shot): { seconds: number; why: string } {
   return { seconds: shot.seconds, why: "from the planner" }
 }
 
+/**
+ * The question the recipe asks itself when a voice runs longer than its shot.
+ * It is written here, not by the agent, because recipeLength() reads the
+ * answer by its first word.
+ */
+export function lengthQuestion(shot: Shot): Question | undefined {
+  const voice = shot.voice?.seconds
+  if (!shot.voice || voice === undefined || voice <= shot.seconds) return undefined
+  const planned = shot.seconds.toFixed(1)
+  return {
+    id: "length",
+    text: `The planner gives this shot ${planned} s, but ${shot.voice.speaker}'s line runs ${voice.toFixed(1)} s. Should the shot grow to fit it?`,
+    options: ["Fit the shot to the voice", `Keep ${planned} s and let the line run over the next shot`],
+    suggested: 0,
+  }
+}
+
+/** Question ids the recipe reads itself; every other answer goes into the prompt. */
+export const RECIPE_QUESTIONS = new Set(["voice-routing", "length"])
+
+/** A typed answer as a prompt sentence: "he smiles faintly" becomes "He smiles faintly." */
+const sentence = (text: string) => {
+  const t = text.trim()
+  if (!t) return t
+  const capped = t[0].toUpperCase() + t.slice(1)
+  return /[.!?]$/.test(capped) ? capped : `${capped}.`
+}
+
+/** The person's answers about what the shot shows, as sentences for the prompt. */
+export function answerNotes(shot: Shot): string[] {
+  return (shot.questions ?? [])
+    .filter((q) => q.answer !== undefined && !RECIPE_QUESTIONS.has(q.id))
+    .map((q) => sentence(q.answer ?? ""))
+    .filter(Boolean)
+}
+
 /** The LTX frame count for a length: the smallest 8k + 1 that covers it at the given fps. */
 export function framesFor(seconds: number, fps: number): number {
   const needed = Math.ceil(seconds * fps)
@@ -62,14 +98,16 @@ export function looks(shot: Shot): string[] {
 }
 
 /**
- * A draft prompt from the planner. Rules from our test render: describe only
- * what is in frame, and say plainly whether anyone on screen speaks.
+ * A draft prompt from the planner and the person's answers. Rules from our
+ * test render: describe only what is in frame, and say plainly whether anyone
+ * on screen speaks.
  */
 export function draftPrompt(shot: Shot, project: Project): string {
   const parts = [
     `${shot.framing}, ${shot.camera.toLowerCase()} camera.`,
     shot.whatWeSee,
     ...looks(shot),
+    ...answerNotes(shot),
     `The mood is ${shot.emotion.toLowerCase()}.`,
   ]
   // The voice reaches the model either way, so the prompt has to say plainly
