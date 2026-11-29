@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { revisePrompt } from "@/lib/agent"
-import { looks, promptFor } from "@/lib/recipe"
+import { answerNotes, looks, promptFor } from "@/lib/recipe"
 import { useRun } from "@/store/run"
 import { useSettings } from "@/store/settings"
 import type { Shot, Take } from "@/types"
@@ -47,6 +47,20 @@ export function MissingLooks({ shot, prompt, onAdd }: { shot: Shot; prompt: stri
       <p className="text-neon">This prompt doesn't describe the characters. Their pictures only work with the words.</p>
       <Button size="xs" variant="outline" className="mt-1" onClick={() => onAdd(`${prompt.trim()} ${missing.join(" ")}`)}>
         Add how they look
+      </Button>
+    </div>
+  )
+}
+
+/** An edited prompt keeps the person's words, so answers given since are offered rather than written in. */
+export function MissingAnswers({ shot, prompt, onAdd }: { shot: Shot; prompt: string; onAdd: (prompt: string) => void }) {
+  const missing = answerNotes(shot).filter((note) => !prompt.includes(note))
+  if (missing.length === 0) return null
+  return (
+    <div className="mt-2 text-xs">
+      <p className="text-neon">This prompt doesn't include your answers to the agent's questions.</p>
+      <Button size="xs" variant="outline" className="mt-1" onClick={() => onAdd(`${prompt.trim()} ${missing.join(" ")}`)}>
+        Add your answers
       </Button>
     </div>
   )
