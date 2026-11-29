@@ -17,7 +17,7 @@ const CORE_WASM = "/ffmpeg/ffmpeg-core.wasm"
 
 /** A problem with a message the person can act on. */
 export class EditError extends Error {
-  kind: "load" | "memory" | "cancelled" | "failed"
+  kind: "load" | "memory" | "cancelled" | "failed" | "permission" | "mismatch"
   constructor(kind: EditError["kind"], message: string) {
     super(message)
     this.kind = kind
@@ -26,6 +26,8 @@ export class EditError extends Error {
 
 let instance: FFmpeg | null = null
 let loading: Promise<FFmpeg> | null = null
+/** The instance still loading, so a cancel during the load can stop it too. */
+let pending: FFmpeg | null = null
 
 /**
  * The core is fetched into a blob URL first: the worker then imports it
@@ -45,6 +47,7 @@ export function loadFFmpeg(): Promise<FFmpeg> {
     try {
       const { FFmpeg } = await import("@ffmpeg/ffmpeg")
       const ffmpeg = new FFmpeg()
+      pending = ffmpeg
       await ffmpeg.load({
         coreURL: await blobUrl(CORE_JS, "text/javascript"),
         wasmURL: await blobUrl(CORE_WASM, "application/wasm"),
@@ -55,6 +58,7 @@ export function loadFFmpeg(): Promise<FFmpeg> {
       throw asEditError(err, "load")
     } finally {
       loading = null
+      pending = null
     }
   })()
   return loading
@@ -67,6 +71,7 @@ export function loadFFmpeg(): Promise<FFmpeg> {
  */
 export function cancelFFmpeg(): void {
   instance?.terminate()
+  pending?.terminate()
   instance = null
 }
 

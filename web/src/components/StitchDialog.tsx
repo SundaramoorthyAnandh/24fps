@@ -1,0 +1,194 @@
+import { useEffect, useRef, useState } from "react"
+import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { cancelFFmpeg, EditError } from "@/lib/ffmpeg"
+import { FILM_FOLDER, joinClips, planFilm, saveFilm, type PlanItem, type StitchStage } from "@/lib/stitch"
+import { cn } from "@/lib/utils"
+import { useRun } from "@/store/run"
+import { useStories } from "@/store/stories"
+
+/*
+ * Stitch the approved clips into one film (docs/flow.md, "The edit").
+ * The person sees what goes in and what is left out before anything runs,
+ * can cancel while it runs, and can watch the film when it is saved.
+ */
+
+type Phase =
+  | { at: "planning" }
+  | { at: "confirm"; items: PlanItem[] }
+  | { at: "working"; items: PlanItem[]; stage: StitchStage }
+  | { at: "done"; path: string; url: string; seconds: number }
+  | { at: "error"; items?: PlanItem[]; error: EditError }
+
+const STAGE_TEXT: Record<StitchStage["stage"], string> = {
+  loading: "Loading ffmpeg (first time only takes a few seconds)…",
+  reading: "Reading the clips…",
+  checking: "Checking every clip has the same size, fps and sound…",
+  joining: "Joining the clips…",
+  saving: "Saving the film into the story folder…",
+}
+
+function fraction(stage: StitchStage): number | undefined {
+  if (stage.stage === "reading") return stage.done / stage.total
+  if (stage.stage === "joining") return stage.fraction
+  return undefined
+}
+
+export function StitchDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const projectTitle = useRun((s) => s.project.title)
+  const folder = useRun((s) => s.folder)
+  const access = useRun((s) => s.access)
+  const allowFolderAgain = useRun((s) => s.allowFolderAgain)
+  const storyName = useStories((s) => s.current()?.name) ?? projectTitle
+  const [phase, setPhase] = useState<Phase>({ at: "planning" })
+  const cancelled = useRef(false)
+
+  // The dialog is mounted each time it opens, so the list matches the run now.
+  // It is read again when the folder is allowed again, but not on every run
+  // change, so it doesn't reshuffle under the person mid-stitch.
+  useEffect(() => {
+    let stale = false
+    const { project, projectFile } = useRun.getState()
+    planFilm(project, projectFile).then((items) => !stale && setPhase({ at: "confirm", items }))
+    return () => {
+      stale = true
+    }
+  }, [access])
+
+  // Free the player's memory once the dialog closes.
+  const doneUrl = phase.at === "done" ? phase.url : undefined
+  useEffect(() => () => void (doneUrl && URL.revokeObjectURL(doneUrl)), [doneUrl])
+
+  const working = phase.at === "working"
+  const items = phase.at === "confirm" || phase.at === "working" || phase.at === "error" ? phase.items : undefined
+  const included = items?.filter((x) => x.file) ?? []
+  const skipped = items?.filter((x) => !x.file) ?? []
+  const seconds = included.reduce((sum, x) => sum + x.shot.seconds, 0)
+  const needsAccess = !folder || access !== "granted"
+
+  async function stitch(items: PlanItem[]) {
+    if (!folder || access !== "granted") return
+    cancelled.current = false
+    const started = performance.now()
+    setPhase({ at: "working", items, stage: { stage: "loading" } })
+    try {
+      const film = await joinClips(items, (stage) => {
+        if (!cancelled.current) setPhase({ at: "working", items, stage })
+      })
+      if (cancelled.current) return
+      setPhase({ at: "working", items, stage: { stage: "saving" } })
+      const path = await saveFilm(folder, storyName, film)
+      setPhase({ at: "done", path, url: URL.createObjectURL(film), seconds: (performance.now() - started) / 1000 })
+    } catch (err) {
+      if (cancelled.current) return
+      const error = err instanceof EditError ? err : new EditError("failed", String(err))
+      setPhase({ at: "error", items, error })
+    }
+  }
+
+  function cancel() {
+    cancelled.current = true
+    cancelFFmpeg()
+    if (phase.at === "working") setPhase({ at: "confirm", items: phase.items })
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => !working && onOpenChange(o)}>
+      <DialogContent showCloseButton={!working} className="max-w-2xl sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>Stitch the film</DialogTitle>
+          <DialogDescription className="text-text-2">
+            The approved clips, in shot order, joined without re-encoding. Saved as a new file in{" "}
+            <span className="tabular">{FILM_FOLDER}/</span>; earlier films are kept.
+          </DialogDescription>
+        </DialogHeader>
+
+        {phase.at === "planning" && <p className="text-sm text-text-2">Looking at the clips…</p>}
+
+        {items && !needsAccess && (
+          <div className="max-h-[45vh] overflow-y-auto rounded-lg border border-line bg-surface">
+            <ol className="divide-y divide-line text-sm">
+              {items.map((item, i) => (
+                <li key={item.shot.id} className="flex items-center gap-3 px-3 py-1.5">
+                  <span className="tabular w-6 shrink-0 text-xs text-text-3">{i + 1}</span>
+                  <span className={cn("tabular w-24 shrink-0", item.file ? "text-text-1" : "text-text-3")}>
+                    {item.shot.id}
+                  </span>
+                  <span className="tabular w-12 shrink-0 text-xs text-text-2">{item.shot.seconds.toFixed(1)}s</span>
+                  <span className={cn("min-w-0 flex-1 truncate text-xs", item.file ? "text-text-2" : "text-neon")}>
+                    {item.file ? "In the film" : `Left out: ${item.skip}`}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
+
+        {items && !needsAccess && (
+          <p className="tabular text-xs text-text-2">
+            {included.length} clips in, about {seconds.toFixed(1)} s · {skipped.length} left out
+          </p>
+        )}
+
+        {phase.at === "working" && (
+          <div className="space-y-2">
+            <p className="text-sm text-run">
+              {STAGE_TEXT[phase.stage.stage]}
+              {phase.stage.stage === "reading" && ` ${phase.stage.done + 1} of ${phase.stage.total}`}
+            </p>
+            <progress className="h-1.5 w-full accent-[var(--color-run)]" max={1} value={fraction(phase.stage)} />
+          </div>
+        )}
+
+        {phase.at === "error" && (
+          <p className="text-sm whitespace-pre-line text-err" role="alert">
+            {phase.error.message}
+          </p>
+        )}
+
+        {phase.at === "done" && (
+          <div className="space-y-2">
+            <p className="text-sm text-text-1">
+              Saved <span className="tabular">{phase.path}</span> in {phase.seconds.toFixed(1)} s.
+            </p>
+            <video src={phase.url} controls autoPlay className="w-full rounded-lg border border-line bg-black" />
+          </div>
+        )}
+
+        {needsAccess && phase.at !== "done" && (
+          <p className="text-sm text-neon">
+            The story folder needs to be allowed again (Chrome asks after a reload) before the film can be read and
+            saved.
+          </p>
+        )}
+
+        <DialogFooter>
+          {working ? (
+            <Button variant="outline" onClick={cancel} autoFocus>
+              Cancel
+            </Button>
+          ) : (
+            <Button variant="outline" onClick={() => onOpenChange(false)} autoFocus>
+              {phase.at === "done" ? "Close" : "Go back"}
+            </Button>
+          )}
+          {needsAccess && phase.at !== "done" && !working && (
+            <Button onClick={() => allowFolderAgain().catch(() => {})}>Allow the folder again</Button>
+          )}
+          {!needsAccess && (phase.at === "confirm" || phase.at === "error") && included.length >= 2 && (
+            <Button onClick={() => void stitch(phase.items!)}>
+              {phase.at === "error" ? "Try again" : `Stitch ${included.length} clips`}
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
