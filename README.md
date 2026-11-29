@@ -10,7 +10,7 @@ The full design, decisions and plan are in [docs/flow.md](docs/flow.md).
 
 | Folder | What it is | State |
 |---|---|---|
-| `web/` | The app: React 19, TypeScript, Vite, Tailwind v4, shadcn/ui, React Flow | Stories, asset check, scenes, shots. The agent reads the Shot Planner PDF into scenes and shots and says what the folder is missing. Recipe, real renders on Modal with Pause and Stop, clip review, progress in `run.json`. Stitch (Scenes screen) joins the approved clips into one film in the browser, with black shots, trims and fades. Per-shot questions are still the sample's |
+| `web/` | The app: React 19, TypeScript, Vite, Tailwind v4, shadcn/ui, React Flow | Stories, asset check, scenes, shots. The agent reads the Shot Planner PDF into scenes and shots and says what the folder is missing. Recipe, real renders on Modal with Pause and Stop, clip review, progress in `run.json`. Stitch (top of Scenes, and on each scene) joins the ticked approved clips of one scene or all of them into a film in the browser, with black shots, trims and fades, saved to `outs/film/`. Per-shot questions are still the sample's |
 | `backend/` | Modal app: model download, the render function, and the web service the app calls | Deployed; renders with and without a voice tested (about 90 s and $0.11 each on an H200, at the old 1344×576); stop tested. Size and steps now come from Settings |
 | `docs/flow.md` | Design and decisions | Up to date |
 | `samples/`, `outputs/` | Sample media and generated clips | Not in git |
@@ -101,7 +101,13 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173. Then:
+Open http://localhost:5173. The port is fixed: the render service only
+answers browsers on 5173, so `npm run dev` stops with "Port 5173 is already
+in use" rather than moving to 5174 and leaving every render blocked. If that
+happens, close whatever is on 5173 (`lsof -nP -iTCP:5173 -sTCP:LISTEN`) and
+start again.
+
+Then:
 
 1. Open Settings (gear, top right), paste your OpenAI key and press "Test".
    It lists the models your key can use and picks the best one. The key is
@@ -109,7 +115,7 @@ Open http://localhost:5173. Then:
 2. "New story": a name, and the folder holding the Shot Planner PDF, the
    character pictures, the shot images and the voice lines. Allow reading
    and saving.
-3. "Check with the agent" reads the planner into scenes and shots and says
+3. "Validate with agent" reads the planner into scenes and shots and says
    what is missing. Then Scenes, a scene, a shot, and "Approve and render".
 
 Clips and progress are saved inside that same folder, under `outputs/`.
@@ -172,6 +178,36 @@ VITE_RENDER_TOKEN=<the token>
 Restart `npm run dev` after changing `.env.local`. Settings, Render service,
 "Test" should then say "Connected".
 
+### Using it without installing anything
+
+The app is also hosted by the render service itself, so the whole thing is one
+address: the page and the service share it, which is why there is no CORS list
+to keep in step.
+
+```bash
+cd web && npm run build:hosted     # a build with no token in it
+cd ../backend && uv run modal deploy ltx_render.py
+```
+
+Open the service URL in Chrome or Edge. The page already knows where the
+service is, because it is the same address. Each person then needs, once:
+
+1. **The render token**, in Settings, Render service. Press "Test"; it should
+   say "Connected". It is saved in that browser only, never in the page.
+2. **Their own OpenAI key**, in Settings.
+3. **The story folder on their own computer** — the planner PDF, the character
+   pictures, the shot images and the voice lines. The page cannot work without
+   it, which is why the link alone is not a demo for anyone else.
+
+Two things worth knowing before sharing the link:
+
+- Everyone with the token spends the **same** Modal credit, and the app's
+  spending cap lives in each browser, so three people have three separate
+  caps. The only limit that sees the total is Modal's own spend limit.
+- `npm run build` (without `:hosted`) bakes the token from `.env.local` into
+  the public JavaScript. The deploy refuses such a build, so this cannot
+  happen by accident — but do not upload `web/dist` anywhere by hand.
+
 ## Keys
 
 No key is ever committed. The OpenAI key lives in the browser, the Modal key
@@ -186,7 +222,7 @@ flowchart TD
   Start["Browser check<br/>Chrome or Edge required for folder access"] --> Settings["Settings<br/>OpenAI key, Human-in-the-loop switches,<br/>spending cap, render size & steps"]
   Settings --> Story["Stories<br/>Create or open story & allow project folder access"]
   Story --> Assets["Assets<br/>Tick files to include & preview inputs"]
-  Assets --> Check["Check with the agent<br/>Read Shot Planner PDF, match files & cast,<br/>flag missing assets, black shots & split shots"]
+  Assets --> Check["Validate with agent<br/>Read Shot Planner PDF, match files & cast,<br/>flag missing assets, black shots & split shots"]
   Check --> ShotList{"Stop: Shot list?<br/>Human confirms scenes & shots"}
   ShotList --> Scenes["Scenes & Shots<br/>Select a scene and shot"]
 

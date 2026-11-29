@@ -19,11 +19,13 @@ import { recipeLength } from "@/lib/recipe"
  *   to the planned length, and shots the planner fades in or out get their
  *   fade. Both need re-encoding, so only those clips are re-encoded, with the
  *   same settings as the rest; then everything joins with -c copy.
- * - Inputs are only read. The film goes to outputs/film/ under a new name
- *   every time, so nothing is ever written over.
+ * - Inputs are only read. The film goes to film/ inside the film folder
+ *   picked in Settings (meant to be the project's outs/), under a new name
+ *   every time, so nothing is ever written over (decision 57).
  */
 
-export const FILM_FOLDER = "outputs/film"
+/** The subfolder of the chosen film folder (outs/) that films are saved in. */
+export const FILM_FOLDER = "film"
 
 /** A clip counts as approved once its review step is done and it has a clip. */
 export const isApproved = (shot: Shot) => shot.steps.review.state === "done" && shot.clip !== undefined
@@ -45,12 +47,17 @@ export interface PlanItem {
   note?: string
   /** Why the shot is left out, in a few words. Unset means it is in the film. */
   skip?: string
+  /** Unticked by the person in the Stitch list: left out of this film only. */
+  picked?: boolean
   /** Fade in from black / out to black; suggested from the planner, the person can switch them. */
   fadeIn?: boolean
   fadeOut?: boolean
 }
 
-export const inFilm = (item: PlanItem) => item.skip === undefined
+/** Can be in the film at all (rendered and approved, or a black shot). */
+export const canBeInFilm = (item: PlanItem) => item.skip === undefined
+
+export const inFilm = (item: PlanItem) => item.skip === undefined && item.picked !== false
 
 /** How long a fade lasts, at most; a short shot gets a third of its length. */
 export const FADE_SECONDS = 1
@@ -497,7 +504,7 @@ export async function saveFilm(folder: FileSystemDirectoryHandle, story: string,
   } catch (err) {
     const name = err instanceof DOMException ? err.name : ""
     if (name === "NotAllowedError" || name === "SecurityError")
-      throw new EditError("permission", "The story folder needs to be allowed again before the film can be saved.")
+      throw new EditError("permission", "The film folder needs to be allowed again before the film can be saved.")
     if (name === "QuotaExceededError") throw new EditError("failed", "The disk is full, so the film couldn't be saved.")
     throw new EditError("failed", `Couldn't save the film: ${err instanceof Error ? err.message : String(err)}`)
   }

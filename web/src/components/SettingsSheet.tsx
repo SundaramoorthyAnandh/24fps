@@ -6,6 +6,7 @@ import { Switch } from "@/components/ui/switch"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { checkKey, type KeyCheck } from "@/lib/openai"
 import { testService } from "@/lib/renderService"
+import { useFilmFolder } from "@/store/film"
 import { useRun } from "@/store/run"
 import {
   MAX_STEPS,
@@ -39,6 +40,31 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
 
 function maskKey(key: string): string {
   return key ? `${key.slice(0, 6)}…${"•".repeat(8)}` : ""
+}
+
+/** Where stitched films go: pick the project's outs folder; films land in outs/film/. */
+function FilmFolderSection() {
+  const film = useFilmFolder()
+  return (
+    <Section title="Film folder" hint="Stitched films are saved in its film/ folder. Pick the project's outs folder.">
+      <div className="flex items-center justify-between gap-2">
+        <span className="tabular truncate text-xs text-text-1">
+          {film.handle ? `${film.handle.name}/film/` : "None chosen"}
+          {film.handle && film.access !== "granted" && <span className="text-neon"> · needs allowing again</span>}
+        </span>
+        <span className="flex gap-2">
+          {film.handle && film.access !== "granted" && (
+            <Button size="sm" onClick={() => film.allow().catch(() => {})}>
+              Allow again
+            </Button>
+          )}
+          <Button size="sm" variant="outline" onClick={() => film.choose().catch(() => {})}>
+            {film.handle ? "Change" : "Choose folder"}
+          </Button>
+        </span>
+      </div>
+    </Section>
+  )
 }
 
 const STOP_ROWS: { id: StopId; label: string }[] = [
@@ -189,6 +215,8 @@ export function SettingsSheet({ open, onOpenChange }: { open: boolean; onOpenCha
             </div>
           )}
         </Section>
+
+        <FilmFolderSection />
 
         <Section title="Render service" hint="The Modal web service that renders shots. The token is saved in this browser only.">
           <div className="space-y-2">

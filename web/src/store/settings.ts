@@ -107,6 +107,23 @@ export interface SettingsState {
   setRenderService: (url: string, token: string) => void
 }
 
+/*
+ * Where the render service is. The env file wins, which is how local dev works.
+ * With nothing set, this copy of the app was served by the render service
+ * itself, so the page's own address is the service's address and no CORS rule
+ * is needed. On localhost that is not true, because the dev server is not the
+ * service, so there we stay empty and wait for Settings (docs/flow.md,
+ * decision 59).
+ */
+function defaultRenderUrl(): string {
+  const fromEnv = (import.meta.env.VITE_RENDER_URL as string | undefined)?.trim()
+  if (fromEnv) return fromEnv
+  if (typeof window === "undefined") return ""
+  const host = window.location.hostname
+  const local = host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]"
+  return local ? "" : window.location.origin
+}
+
 export const useSettings = create<SettingsState>()(
   persist(
     (set) => ({
@@ -123,7 +140,7 @@ export const useSettings = create<SettingsState>()(
       spendingCap: DEFAULT_SPENDING_CAP,
       startingCredit: 30,
       saveTo: "computer",
-      renderUrl: (import.meta.env.VITE_RENDER_URL as string | undefined) ?? "",
+      renderUrl: defaultRenderUrl(),
       renderToken: (import.meta.env.VITE_RENDER_TOKEN as string | undefined) ?? "",
 
       setOpenaiKey: (openaiKey) => set({ openaiKey: openaiKey.trim() }),

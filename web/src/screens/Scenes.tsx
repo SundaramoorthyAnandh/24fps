@@ -1,9 +1,7 @@
-import { useState } from "react"
-import { Clapperboard } from "lucide-react"
-import { StitchDialog } from "@/components/StitchDialog"
+import { StitchButton } from "@/components/StitchButton"
 import { Button } from "@/components/ui/button"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { approvedCount, FILM_FOLDER } from "@/lib/stitch"
+import { useFilmFolder } from "@/store/film"
 import { useRun } from "@/store/run"
 import { useStories } from "@/store/stories"
 import type { Shot } from "@/types"
@@ -23,38 +21,19 @@ function counts(shots: Shot[]) {
   }
 }
 
-/** The whole story as one film: the Stitch button, live once 2 clips are approved. */
+/** The whole story as one film, at the top of the scene list. */
 function FilmRow() {
   const project = useRun((s) => s.project)
-  const [open, setOpen] = useState(false)
-  const approved = approvedCount(project)
-  const ready = approved >= 2
-
+  const filmFolder = useFilmFolder((s) => s.handle?.name)
   return (
-    <div className="mt-4 flex items-center gap-4 rounded-lg border border-line bg-surface px-4 py-3">
+    <div className="mt-6 flex items-center gap-4 rounded-lg border border-line bg-surface px-4 py-3">
       <span className="min-w-0 flex-1">
         <span className="block text-sm text-text-1">Film</span>
         <span className="tabular block text-xs text-text-2">
-          {approved} of {project.shots.length} clips approved · saved to {FILM_FOLDER}/
+          {approvedCount(project)} of {project.shots.length} clips approved · saved to {filmFolder ?? "outs"}/{FILM_FOLDER}/
         </span>
       </span>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          {/* A disabled button gets no pointer events, so the span carries the tooltip. */}
-          <span tabIndex={ready ? undefined : 0}>
-            <Button size="sm" disabled={!ready} onClick={() => setOpen(true)}>
-              <Clapperboard data-icon="inline-start" />
-              Stitch
-            </Button>
-          </span>
-        </TooltipTrigger>
-        <TooltipContent>
-          {ready
-            ? "Join the approved clips, in shot order, into one film. You see the list first."
-            : `Approve at least 2 clips to stitch a film (${approved} approved so far).`}
-        </TooltipContent>
-      </Tooltip>
-      {open && <StitchDialog open onOpenChange={setOpen} />}
+      <StitchButton label="Stitch all scenes" />
     </div>
   )
 }
@@ -69,7 +48,9 @@ export function Scenes() {
         <h1 className="text-lg font-medium text-text-1">{project.title}</h1>
         <p className="mt-1 text-sm text-text-2">{project.intent}</p>
 
-        <ul className="mt-6 divide-y divide-line overflow-hidden rounded-lg border border-line bg-surface">
+        <FilmRow />
+
+        <ul className="mt-4 divide-y divide-line overflow-hidden rounded-lg border border-line bg-surface">
           {project.scenes.map((scene) => {
             const c = counts(project.shots.filter((s) => s.sceneId === scene.id))
             return (
@@ -101,8 +82,6 @@ export function Scenes() {
             )
           })}
         </ul>
-
-        <FilmRow />
 
         <div className="mt-4 flex items-center gap-2">
           <Button size="sm" variant="ghost" onClick={() => go("assets")}>

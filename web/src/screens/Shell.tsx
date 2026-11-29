@@ -6,6 +6,7 @@ import { Scenes } from "@/screens/Scenes"
 import { Shots } from "@/screens/Shots"
 import { Stories } from "@/screens/Stories"
 import { Workflow } from "@/screens/Workflow"
+import { useFilmFolder } from "@/store/film"
 import { useStories } from "@/store/stories"
 
 /*
@@ -21,6 +22,7 @@ export function Shell() {
 
   useEffect(() => {
     load().catch(() => {})
+    useFilmFolder.getState().load().catch(() => {})
   }, [load])
 
   if (screen === "classic") return <Workflow />

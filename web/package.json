@@ -8,6 +8,7 @@
     "dev": "vite",
     "prebuild": "node scripts/copy-ffmpeg-core.mjs",
     "build": "tsc -b && vite build",
+    "build:hosted": "node scripts/copy-ffmpeg-core.mjs && tsc -b && node scripts/build-hosted.mjs",
     "lint": "oxlint",
     "preview": "vite preview"
   },
