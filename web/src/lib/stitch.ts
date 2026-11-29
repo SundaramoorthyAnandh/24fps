@@ -15,8 +15,10 @@ import { recipeLength } from "@/lib/recipe"
  * - A black shot has no clip: a black clip of its planned length is made
  *   with its voice line, encoded to match the rendered clips exactly, so the
  *   whole film still joins with -c copy.
- * - Clips longer than planned (LTX rounds frame counts up to 8k + 1) are
- *   reported, not trimmed yet: an exact trim needs re-encoding.
+ * - Clips longer than planned (LTX rounds frame counts up to 8k + 1) are cut
+ *   to the planned length, and shots the planner fades in or out get their
+ *   fade. Both need re-encoding, so only those clips are re-encoded, with the
+ *   same settings as the rest; then everything joins with -c copy.
  * - Inputs are only read. The film goes to outputs/film/ under a new name
  *   every time, so nothing is ever written over.
  */
@@ -43,9 +45,27 @@ export interface PlanItem {
   note?: string
   /** Why the shot is left out, in a few words. Unset means it is in the film. */
   skip?: string
+  /** Fade in from black / out to black; suggested from the planner, the person can switch them. */
+  fadeIn?: boolean
+  fadeOut?: boolean
 }
 
 export const inFilm = (item: PlanItem) => item.skip === undefined
+
+/** How long a fade lasts, at most; a short shot gets a third of its length. */
+export const FADE_SECONDS = 1
+
+/**
+ * The planner has no fade field: fades are written in the shot's words
+ * ("Fade in from black", "Camera drifts up, fade out", "fades to black").
+ */
+export function plannedFades(shot: Shot): { fadeIn: boolean; fadeOut: boolean } {
+  const text = `${shot.camera} ${shot.whatWeSee}`
+  return {
+    fadeIn: /\bfades? in\b/i.test(text),
+    fadeOut: /\bfades? out\b|\bfades? to black\b/i.test(text),
+  }
+}
 
 /** Every shot in order, each either in the film or with the reason it is left out. */
 export async function planFilm(
@@ -65,7 +85,7 @@ export async function planFilm(
       items.push({ shot, skip: "Not approved" })
     } else {
       const file = await projectFile(shot.clip)
-      items.push(file ? { shot, kind: "clip", file } : { shot, skip: `Clip missing: ${shot.clip}` })
+      items.push(file ? { shot, kind: "clip", file, ...plannedFades(shot) } : { shot, skip: `Clip missing: ${shot.clip}` })
     }
   }
   return items
@@ -179,6 +199,7 @@ export type StitchStage =
   | { stage: "reading"; done: number; total: number }
   | { stage: "checking" }
   | { stage: "black"; done: number; total: number }
+  | { stage: "fixing"; done: number; total: number }
   | { stage: "joining"; fraction: number }
   | { stage: "saving" }
 
@@ -197,15 +218,49 @@ async function probe(ffmpeg: FFmpeg, name: string): Promise<ClipInfo | undefined
   }
 }
 
+/** Whole frames in `seconds` at the clip's fps, and that length in seconds. */
+function wholeFrames(like: ClipInfo, seconds: number): { frames: number; length: number } {
+  const [num, den] = like.fps.split("/").map(Number)
+  const frames = Math.max(1, Math.round((seconds * num) / (den || 1)))
+  return { frames, length: (frames * (den || 1)) / num }
+}
+
+/**
+ * Video encoder settings that reproduce `like`: H.264 profile and level,
+ * pixel format, colour tags and track timescale. A clip made with them joins
+ * the rendered clips with -c copy.
+ */
+function videoLike(like: ClipInfo, crf: number): string[] {
+  const color = [
+    like.colorRange && ["-color_range", like.colorRange],
+    like.colorSpace && ["-colorspace", like.colorSpace],
+    like.colorPrimaries && ["-color_primaries", like.colorPrimaries],
+    like.colorTransfer && ["-color_trc", like.colorTransfer],
+  ].filter((x): x is string[] => Array.isArray(x))
+  return [
+    "-c:v", "libx264",
+    // "veryfast" keeps CABAC and 8x8 transforms, so the stream really is High
+    // profile; "ultrafast" drops to Constrained Baseline whatever -profile says.
+    "-preset", "veryfast",
+    "-crf", String(crf),
+    ...(like.profile ? ["-profile:v", like.profile.toLowerCase().replace(/ /g, "")] : []),
+    ...(like.level ? ["-level:v", (like.level / 10).toFixed(1)] : []),
+    "-pix_fmt", like.pixFmt,
+    ...color.flat(),
+    ...(like.timescale ? ["-video_track_timescale", String(like.timescale)] : []),
+  ]
+}
+
+const audioLike = (like: ClipInfo) =>
+  like.audio ? ["-c:a", "aac", "-ar", String(like.audio.rate), "-ac", String(like.audio.channels), "-b:a", "192k"] : []
+
 /**
  * Arguments that make a black clip with the same encoding as `like`, so it
  * joins with -c copy: size, fps, pixel format, H.264 profile and level,
  * colour tags, track timescale, and AAC at the same rate and layout.
  */
 export function blackClipArgs(like: ClipInfo, seconds: number, voice: string | undefined, out: string): string[] {
-  const [num, den] = like.fps.split("/").map(Number)
-  const frames = Math.max(1, Math.round((seconds * num) / (den || 1)))
-  const length = (frames * (den || 1)) / num // whole frames, so audio and video end together
+  const { frames, length } = wholeFrames(like, seconds) // whole frames, so audio and video end together
   const audio = like.audio
   const filters = [
     `color=c=black:s=${like.width}x${like.height}:r=${like.fps},format=${like.pixFmt},setsar=${(like.sar ?? "1:1").replace(":", "/")}[v]`,
@@ -219,12 +274,6 @@ export function blackClipArgs(like: ClipInfo, seconds: number, voice: string | u
         : `anullsrc=r=${audio.rate}:cl=${layout},atrim=0:${length}[a]`,
     )
   }
-  const color = [
-    like.colorRange && ["-color_range", like.colorRange],
-    like.colorSpace && ["-colorspace", like.colorSpace],
-    like.colorPrimaries && ["-color_primaries", like.colorPrimaries],
-    like.colorTransfer && ["-color_trc", like.colorTransfer],
-  ].filter((x): x is string[] => Array.isArray(x))
   return [
     "-hide_banner",
     ...(voice && audio ? ["-i", voice] : []),
@@ -232,19 +281,55 @@ export function blackClipArgs(like: ClipInfo, seconds: number, voice: string | u
     "-map", "[v]",
     ...(audio ? ["-map", "[a]"] : []),
     "-frames:v", String(frames),
-    "-c:v", "libx264",
-    // "veryfast" keeps CABAC and 8x8 transforms, so the stream really is High
-    // profile; "ultrafast" drops to Constrained Baseline whatever -profile says.
-    "-preset", "veryfast",
-    ...(like.profile ? ["-profile:v", like.profile.toLowerCase().replace(/ /g, "")] : []),
-    ...(like.level ? ["-level:v", (like.level / 10).toFixed(1)] : []),
-    "-pix_fmt", like.pixFmt,
-    ...color.flat(),
-    ...(like.timescale ? ["-video_track_timescale", String(like.timescale)] : []),
-    ...(audio ? ["-c:a", "aac", "-ar", String(audio.rate), "-ac", String(audio.channels), "-b:a", "192k"] : []),
+    ...videoLike(like, 18),
+    ...audioLike(like),
     "-t", length.toFixed(6),
     out,
   ]
+}
+
+/**
+ * Arguments that re-encode one rendered clip: cut to `seconds` (whole
+ * frames, exact, unlike a -c copy outpoint) and/or faded in from black and
+ * out to black. Encoded like the other clips, at CRF 16, which is hard to
+ * tell from the original. Sound is only re-encoded when it has to be cut.
+ */
+export function fixClipArgs(
+  like: ClipInfo,
+  input: string,
+  fix: { seconds?: number; fadeIn?: boolean; fadeOut?: boolean },
+  clip: ClipInfo,
+  out: string,
+): string[] {
+  const { frames, length } = wholeFrames(like, fix.seconds ?? clip.duration)
+  const fade = Math.min(FADE_SECONDS, length / 3)
+  const filters = [
+    fix.fadeIn && `fade=t=in:st=0:d=${fade}`,
+    fix.fadeOut && `fade=t=out:st=${(length - fade).toFixed(6)}:d=${fade}`,
+  ].filter(Boolean)
+  const cut = fix.seconds !== undefined
+  return [
+    "-hide_banner",
+    "-i", input,
+    "-map", "0:v:0",
+    ...(clip.audio ? ["-map", "0:a:0"] : []),
+    ...(filters.length ? ["-vf", filters.join(",")] : []),
+    "-frames:v", String(frames),
+    ...videoLike(like, 16),
+    ...(clip.audio ? (cut ? audioLike(like) : ["-c:a", "copy"]) : []),
+    ...(cut ? ["-t", length.toFixed(6)] : []),
+    out,
+  ]
+}
+
+/** Null if a clip we encoded matches the rendered clips closely enough for -c copy; else why not. */
+function differs(id: string, info: ClipInfo | undefined, like: ClipInfo): string | null {
+  if (!info) return `${id}: ffmpeg made no readable clip.`
+  const header = (i: ClipInfo) => `${i.profile} level ${i.level}, timescale ${i.timescale}`
+  return (
+    mismatchMessage([{ id: "rendered clips", info: like }, { id, info }]) ??
+    (header(info) !== header(like) ? `${id}: ${header(info)}; rendered clips: ${header(like)}` : null)
+  )
 }
 
 export interface Film {
@@ -305,39 +390,59 @@ export async function joinClips(items: PlanItem[], onStage: (s: StitchStage) => 
       written.push(name)
       const info = await probe(ffmpeg, name)
       // Belt and braces: if the black clip doesn't match, -c copy would make a broken film.
-      const header = (i: ClipInfo) => `${i.profile} level ${i.level}, timescale ${i.timescale}`
-      const odd =
-        info &&
-        (mismatchMessage([{ id: "rendered clips", info: like }, { id: b.shot.id, info }]) ??
-          (header(info) !== header(like) ? `${b.shot.id}: ${header(info)}; rendered clips: ${header(like)}` : null))
-      if (!info || odd) throw new EditError("failed", `The black clip for ${b.shot.id} didn't come out like the rendered clips.\n${odd ?? ""}`)
+      const odd = differs(b.shot.id, info, like)
+      if (odd) throw new EditError("failed", `The black clip for ${b.shot.id} didn't come out like the rendered clips.\n${odd}`)
       names.set(b, name)
-      infos.set(b, info)
-      notes.push(`${b.shot.id}: black clip, ${info.duration.toFixed(2)} s${b.voice ? `, with ${b.voice.name}` : ", silent"}`)
+      infos.set(b, info!)
+      notes.push(`${b.shot.id}: black clip, ${info!.duration.toFixed(2)} s${b.voice ? `, with ${b.voice.name}` : ", silent"}`)
     }
 
-    // 4. The concat list. Every entry ends at its own video length: a data
+    // 4. Trims and fades: only the clips that need one are re-encoded. A
+    //    -c copy trim isn't exact: with B-frames it keeps 2 frames too many,
+    //    whose timestamps collide with the next clip (measured 2026-11-29).
+    const fixes = clips
+      .map((c) => {
+        const info = infos.get(c)!
+        const frame = wholeFrames(info, 0).length // one frame, in seconds
+        const planned = plannedSeconds(c.shot)
+        const seconds = info.duration > planned + frame / 2 ? planned : undefined
+        return { c, info, seconds, fadeIn: c.fadeIn, fadeOut: c.fadeOut }
+      })
+      .filter((f) => f.seconds !== undefined || f.fadeIn || f.fadeOut)
+    for (const [i, f] of fixes.entries()) {
+      onStage({ stage: "fixing", done: i, total: fixes.length })
+      const name = `fixed${String(i).padStart(3, "0")}.mp4`
+      await runFFmpeg(ffmpeg, fixClipArgs(like, names.get(f.c)!, f, f.info, name))
+      written.push(name)
+      const info = await probe(ffmpeg, name)
+      const odd = differs(f.c.shot.id, info, like)
+      if (odd) throw new EditError("failed", `The trimmed or faded ${f.c.shot.id} didn't come out like the rendered clips.\n${odd}`)
+      // The original is no longer needed in memory.
+      await ffmpeg.deleteFile(names.get(f.c)!).catch(() => {})
+      names.set(f.c, name)
+      infos.set(f.c, info!)
+      const what = [
+        f.seconds !== undefined && `trimmed ${f.info.duration.toFixed(2)} → ${info!.duration.toFixed(2)} s`,
+        f.fadeIn && "fade in",
+        f.fadeOut && "fade out",
+      ].filter(Boolean)
+      notes.push(`${f.c.shot.id}: ${what.join(", ")} (re-encoded)`)
+    }
+
+    // 5. The concat list. Every entry ends at its own video length: a data
     //    stream that runs longer than the video (the reference clips carry
     //    one of about 749 s) would otherwise leave a long gap after it.
-    //    Clips are not trimmed to the planned length yet: with -c copy and
-    //    B-frames an outpoint keeps 2 frames too many, whose timestamps
-    //    collide with the next clip (measured 2026-11-29). See docs/flow.md.
     const lines: string[] = []
     let total = 0
     for (const p of parts) {
       const info = infos.get(p)!
-      const [num, den] = info.fps.split("/").map(Number)
-      const frame = (den || 1) / num
-      const over = info.duration - plannedSeconds(p.shot)
-      if (p.kind === "clip" && over > frame / 2)
-        notes.push(`${p.shot.id}: ${over.toFixed(2)} s longer than planned (${Math.round(over / frame)} frames), not trimmed`)
       lines.push(`file '${names.get(p)}'`, `outpoint ${info.duration.toFixed(6)}`)
       total += info.duration
     }
     await ffmpeg.writeFile("list.txt", lines.join("\n"))
     written.push("list.txt")
 
-    // 5. Join: one video and one audio stream, copied as they are.
+    // 6. Join: one video and one audio stream, copied as they are.
     onStage({ stage: "joining", fraction: 0 })
     await runFFmpeg(
       ffmpeg,

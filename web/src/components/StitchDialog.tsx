@@ -12,6 +12,7 @@ import { cancelFFmpeg, EditError } from "@/lib/ffmpeg"
 import {
   FILM_FOLDER,
   inFilm,
+  plannedFades,
   joinClips,
   plannedSeconds,
   planFilm,
@@ -41,12 +42,13 @@ const STAGE_TEXT: Record<StitchStage["stage"], string> = {
   reading: "Reading the clips…",
   checking: "Checking every clip has the same size, fps and sound…",
   black: "Making the black clips…",
+  fixing: "Trimming and fading clips (re-encoding, about 5 s per second of clip)…",
   joining: "Joining the clips…",
   saving: "Saving the film into the story folder…",
 }
 
 function fraction(stage: StitchStage): number | undefined {
-  if (stage.stage === "reading" || stage.stage === "black") return stage.done / stage.total
+  if (stage.stage === "reading" || stage.stage === "black" || stage.stage === "fixing") return stage.done / stage.total
   if (stage.stage === "joining") return stage.fraction
   return undefined
 }
@@ -110,6 +112,11 @@ export function StitchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
     }
   }
 
+  function toggleFade(shotId: string, key: "fadeIn" | "fadeOut") {
+    if (phase.at !== "confirm") return
+    setPhase({ at: "confirm", items: phase.items.map((x) => (x.shot.id === shotId ? { ...x, [key]: !x[key] } : x)) })
+  }
+
   function cancel() {
     cancelled.current = true
     cancelFFmpeg()
@@ -122,7 +129,7 @@ export function StitchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         <DialogHeader>
           <DialogTitle>Stitch the film</DialogTitle>
           <DialogDescription className="text-text-2">
-            The approved clips, in shot order, joined without re-encoding. Saved as a new file in{" "}
+            The approved clips, in shot order, joined into one film. Saved as a new file in{" "}
             <span className="tabular">{FILM_FOLDER}/</span>; earlier films are kept.
           </DialogDescription>
         </DialogHeader>
@@ -144,6 +151,25 @@ export function StitchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
                   <span className={cn("min-w-0 flex-1 truncate text-xs", inFilm(item) ? "text-text-2" : "text-neon")}>
                     {inFilm(item) ? (item.note ?? "In the film") : `Left out: ${item.skip}`}
                   </span>
+                  {item.kind === "clip" &&
+                    (["fadeIn", "fadeOut"] as const).map((key) => (
+                      <button
+                        key={key}
+                        type="button"
+                        disabled={phase.at !== "confirm"}
+                        aria-pressed={!!item[key]}
+                        title={`${key === "fadeIn" ? "Fade in from black" : "Fade out to black"} (${
+                          plannedFades(item.shot)[key] ? "the planner asks for it" : "not in the planner"
+                        }). Click to switch.`}
+                        onClick={() => toggleFade(item.shot.id, key)}
+                        className={cn(
+                          "shrink-0 rounded border px-1.5 py-0.5 text-[0.7rem] focus-visible:ring-2 focus-visible:ring-neon focus-visible:outline-none",
+                          item[key] ? "border-neon text-neon" : "border-line text-text-3 hover:text-text-2",
+                        )}
+                      >
+                        {key === "fadeIn" ? "Fade in" : "Fade out"}
+                      </button>
+                    ))}
                 </li>
               ))}
             </ol>
@@ -152,7 +178,9 @@ export function StitchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
 
         {items && !needsAccess && (
           <p className="tabular text-xs text-text-2">
-            {included.length} shots in, {seconds.toFixed(1)} s as planned · {skipped.length} left out
+            {included.length} shots in, {seconds.toFixed(1)} s as planned · {skipped.length} left out. Clips longer
+            than planned are cut to length; those and the faded ones are re-encoded to match (about 5 s of work per
+            second of clip), the rest are copied as they are.
           </p>
         )}
 
@@ -160,7 +188,7 @@ export function StitchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
           <div className="space-y-2">
             <p className="text-sm text-run">
               {STAGE_TEXT[phase.stage.stage]}
-              {(phase.stage.stage === "reading" || phase.stage.stage === "black") &&
+              {(phase.stage.stage === "reading" || phase.stage.stage === "black" || phase.stage.stage === "fixing") &&
                 ` ${phase.stage.done + 1} of ${phase.stage.total}`}
             </p>
             <progress className="h-1.5 w-full accent-[var(--color-run)]" max={1} value={fraction(phase.stage)} />
