@@ -9,7 +9,16 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { cancelFFmpeg, EditError } from "@/lib/ffmpeg"
-import { FILM_FOLDER, joinClips, planFilm, saveFilm, type PlanItem, type StitchStage } from "@/lib/stitch"
+import {
+  FILM_FOLDER,
+  inFilm,
+  joinClips,
+  plannedSeconds,
+  planFilm,
+  saveFilm,
+  type PlanItem,
+  type StitchStage,
+} from "@/lib/stitch"
 import { cn } from "@/lib/utils"
 import { useRun } from "@/store/run"
 import { useStories } from "@/store/stories"
@@ -24,19 +33,20 @@ type Phase =
   | { at: "planning" }
   | { at: "confirm"; items: PlanItem[] }
   | { at: "working"; items: PlanItem[]; stage: StitchStage }
-  | { at: "done"; path: string; url: string; seconds: number }
+  | { at: "done"; path: string; url: string; seconds: number; notes: string[] }
   | { at: "error"; items?: PlanItem[]; error: EditError }
 
 const STAGE_TEXT: Record<StitchStage["stage"], string> = {
   loading: "Loading ffmpeg (first time only takes a few seconds)…",
   reading: "Reading the clips…",
   checking: "Checking every clip has the same size, fps and sound…",
+  black: "Making the black clips…",
   joining: "Joining the clips…",
   saving: "Saving the film into the story folder…",
 }
 
 function fraction(stage: StitchStage): number | undefined {
-  if (stage.stage === "reading") return stage.done / stage.total
+  if (stage.stage === "reading" || stage.stage === "black") return stage.done / stage.total
   if (stage.stage === "joining") return stage.fraction
   return undefined
 }
@@ -55,8 +65,8 @@ export function StitchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   // change, so it doesn't reshuffle under the person mid-stitch.
   useEffect(() => {
     let stale = false
-    const { project, projectFile } = useRun.getState()
-    planFilm(project, projectFile).then((items) => !stale && setPhase({ at: "confirm", items }))
+    const { project, projectFile, mediaFile } = useRun.getState()
+    planFilm(project, projectFile, mediaFile).then((items) => !stale && setPhase({ at: "confirm", items }))
     return () => {
       stale = true
     }
@@ -68,9 +78,10 @@ export function StitchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
 
   const working = phase.at === "working"
   const items = phase.at === "confirm" || phase.at === "working" || phase.at === "error" ? phase.items : undefined
-  const included = items?.filter((x) => x.file) ?? []
-  const skipped = items?.filter((x) => !x.file) ?? []
-  const seconds = included.reduce((sum, x) => sum + x.shot.seconds, 0)
+  const included = items?.filter(inFilm) ?? []
+  const skipped = items?.filter((x) => !inFilm(x)) ?? []
+  const clipCount = included.filter((x) => x.kind === "clip").length
+  const seconds = included.reduce((sum, x) => sum + plannedSeconds(x.shot), 0)
   const needsAccess = !folder || access !== "granted"
 
   async function stitch(items: PlanItem[]) {
@@ -84,8 +95,14 @@ export function StitchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
       })
       if (cancelled.current) return
       setPhase({ at: "working", items, stage: { stage: "saving" } })
-      const path = await saveFilm(folder, storyName, film)
-      setPhase({ at: "done", path, url: URL.createObjectURL(film), seconds: (performance.now() - started) / 1000 })
+      const path = await saveFilm(folder, storyName, film.blob)
+      setPhase({
+        at: "done",
+        path,
+        url: URL.createObjectURL(film.blob),
+        seconds: (performance.now() - started) / 1000,
+        notes: film.notes,
+      })
     } catch (err) {
       if (cancelled.current) return
       const error = err instanceof EditError ? err : new EditError("failed", String(err))
@@ -118,12 +135,14 @@ export function StitchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
               {items.map((item, i) => (
                 <li key={item.shot.id} className="flex items-center gap-3 px-3 py-1.5">
                   <span className="tabular w-6 shrink-0 text-xs text-text-3">{i + 1}</span>
-                  <span className={cn("tabular w-24 shrink-0", item.file ? "text-text-1" : "text-text-3")}>
+                  <span className={cn("tabular w-24 shrink-0", inFilm(item) ? "text-text-1" : "text-text-3")}>
                     {item.shot.id}
                   </span>
-                  <span className="tabular w-12 shrink-0 text-xs text-text-2">{item.shot.seconds.toFixed(1)}s</span>
-                  <span className={cn("min-w-0 flex-1 truncate text-xs", item.file ? "text-text-2" : "text-neon")}>
-                    {item.file ? "In the film" : `Left out: ${item.skip}`}
+                  <span className="tabular w-12 shrink-0 text-xs text-text-2">
+                    {plannedSeconds(item.shot).toFixed(1)}s
+                  </span>
+                  <span className={cn("min-w-0 flex-1 truncate text-xs", inFilm(item) ? "text-text-2" : "text-neon")}>
+                    {inFilm(item) ? (item.note ?? "In the film") : `Left out: ${item.skip}`}
                   </span>
                 </li>
               ))}
@@ -133,7 +152,7 @@ export function StitchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
 
         {items && !needsAccess && (
           <p className="tabular text-xs text-text-2">
-            {included.length} clips in, about {seconds.toFixed(1)} s · {skipped.length} left out
+            {included.length} shots in, {seconds.toFixed(1)} s as planned · {skipped.length} left out
           </p>
         )}
 
@@ -141,7 +160,8 @@ export function StitchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
           <div className="space-y-2">
             <p className="text-sm text-run">
               {STAGE_TEXT[phase.stage.stage]}
-              {phase.stage.stage === "reading" && ` ${phase.stage.done + 1} of ${phase.stage.total}`}
+              {(phase.stage.stage === "reading" || phase.stage.stage === "black") &&
+                ` ${phase.stage.done + 1} of ${phase.stage.total}`}
             </p>
             <progress className="h-1.5 w-full accent-[var(--color-run)]" max={1} value={fraction(phase.stage)} />
           </div>
@@ -158,6 +178,13 @@ export function StitchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
             <p className="text-sm text-text-1">
               Saved <span className="tabular">{phase.path}</span> in {phase.seconds.toFixed(1)} s.
             </p>
+            {phase.notes.length > 0 && (
+              <ul className="tabular space-y-0.5 text-xs text-text-2">
+                {phase.notes.map((n) => (
+                  <li key={n}>{n}</li>
+                ))}
+              </ul>
+            )}
             <video src={phase.url} controls autoPlay className="w-full rounded-lg border border-line bg-black" />
           </div>
         )}
@@ -182,9 +209,9 @@ export function StitchDialog({ open, onOpenChange }: { open: boolean; onOpenChan
           {needsAccess && phase.at !== "done" && !working && (
             <Button onClick={() => allowFolderAgain().catch(() => {})}>Allow the folder again</Button>
           )}
-          {!needsAccess && (phase.at === "confirm" || phase.at === "error") && included.length >= 2 && (
+          {!needsAccess && (phase.at === "confirm" || phase.at === "error") && clipCount >= 2 && (
             <Button onClick={() => void stitch(phase.items!)}>
-              {phase.at === "error" ? "Try again" : `Stitch ${included.length} clips`}
+              {phase.at === "error" ? "Try again" : `Stitch ${included.length} shots`}
             </Button>
           )}
         </DialogFooter>
