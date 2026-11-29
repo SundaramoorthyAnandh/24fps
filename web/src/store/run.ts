@@ -42,6 +42,13 @@ import { stopsFor, useSettings } from "@/store/settings"
  * renders still running, so a reload picks them up again.
  */
 
+/** Shot ids from one or more asks, by what the agent came back with. */
+export interface AskResult {
+  withQuestions: string[]
+  none: string[]
+  failed: string[]
+}
+
 interface RunState {
   project: Project
   /** True while the run is the built-in sample. */
@@ -71,8 +78,14 @@ interface RunState {
 
   selectShot: (id: string | null) => void
   setStep: (shotId: string, step: StepId, status: StepStatus) => void
-  /** Ask the agent what each of these shots leaves unclear. Shots that can't be asked now are skipped. */
-  askShots: (shotIds: string[]) => Promise<void>
+  /**
+   * Ask the agent what each of these shots leaves unclear. Shots that can't be
+   * asked now are skipped; with `retry`, shots it found nothing in are asked again.
+   */
+  askShots: (shotIds: string[], opts?: { retry?: boolean }) => Promise<void>
+  /** What the last ask found, for the "no questions" notice. Null once the person has seen it. */
+  askResult: AskResult | null
+  dismissAskResult: () => void
   answerQuestion: (shotId: string, questionId: string, answer: string) => void
   setPrompt: (shotId: string, prompt: string | undefined) => void
   approveRecipe: (shotId: string) => void
@@ -134,12 +147,15 @@ const asking = new Set<string>()
 
 export const askInFlight = (shotId: string) => asking.has(shotId)
 
-/** Not asked yet (or the last ask failed), still before its recipe is approved, and with a picture to render. */
-export const askable = (shot: Shot) =>
-  shot.questions === undefined &&
-  shot.recipeType !== "black" &&
-  shot.steps.recipe.state === "waiting" &&
-  !asking.has(shot.id)
+/** Before its recipe is approved, with a picture to render, and not being asked right now. */
+const openToAsk = (shot: Shot) =>
+  shot.recipeType !== "black" && shot.steps.recipe.state === "waiting" && !asking.has(shot.id)
+
+/** Not asked yet, or the last ask failed. */
+export const askable = (shot: Shot) => shot.questions === undefined && openToAsk(shot)
+
+/** Asked, and the agent found nothing unclear: the person may ask once more. */
+export const retryable = (shot: Shot) => shot.questions?.length === 0 && openToAsk(shot)
 
 /** Run `work` over every item, at most `limit` at a time. `work` must not throw. */
 async function eachLimited<T>(items: T[], limit: number, work: (item: T) => Promise<void>) {
@@ -472,9 +488,10 @@ export const useRun = create<RunState>()((set, get) => {
         costs: saved.costs,
         renderJobs: saved.renderJobs,
         lastSavedAt: saved.savedAt,
+        askResult: null,
       })
     } else {
-      set({ project: sintelProject, isSample: true, costs: [], renderJobs: {} })
+      set({ project: sintelProject, isSample: true, costs: [], renderJobs: {}, askResult: null })
       scheduleSave()
     }
     // Closed between "Starting" and getting a job ID: nothing to follow, and it
@@ -515,9 +532,15 @@ export const useRun = create<RunState>()((set, get) => {
 
     setStep: (shotId, step, status) => setSteps(shotId, { [step]: status }),
 
-    askShots: async (shotIds) => {
+    askResult: null,
+
+    dismissAskResult: () => set({ askResult: null }),
+
+    askShots: async (shotIds, opts = {}) => {
       const { openaiKey, agentModel } = useSettings.getState()
-      const shots = shotIds.map(shotById).filter((x): x is Shot => !!x && askable(x))
+      const shots = shotIds
+        .map(shotById)
+        .filter((x): x is Shot => !!x && (askable(x) || (!!opts.retry && retryable(x))))
       if (shots.length === 0) return
       // Taken before anything is awaited, so a second click can't ask twice.
       // The recipe waits too: it must not be approved before its questions arrive.
@@ -573,6 +596,35 @@ export const useRun = create<RunState>()((set, get) => {
           asking.delete(id)
         }
       })
+
+      // Shots with questions are flagged in the shot list; the person is told
+      // outright when the agent found nothing, so a quiet "No questions" isn't
+      // mistaken for nothing having happened. A single shot that failed already
+      // says so in its own card.
+      const result: AskResult = { withQuestions: [], none: [], failed: [] }
+      for (const { id } of shots) {
+        const ask = shotById(id)?.steps.ask
+        if (ask?.state === "waiting") result.withQuestions.push(id)
+        else if (ask?.state === "failed") result.failed.push(id)
+        else if (ask?.state === "done" && shotById(id)?.questions?.length === 0) result.none.push(id)
+      }
+      if (result.none.length > 0 || (shots.length > 1 && result.failed.length > 0)) {
+        // An ask that finishes while an earlier notice is still open adds to it.
+        set((s) => {
+          const prev = s.askResult
+          if (!prev) return { askResult: result }
+          const merge = (a: string[], b: string[]) => [...new Set([...a, ...b])]
+          const ids = new Set(shots.map((x) => x.id))
+          const keep = (list: string[]) => list.filter((x) => !ids.has(x))
+          return {
+            askResult: {
+              withQuestions: merge(keep(prev.withQuestions), result.withQuestions),
+              none: merge(keep(prev.none), result.none),
+              failed: merge(keep(prev.failed), result.failed),
+            },
+          }
+        })
+      }
       // With the "questions" stop off, the suggested answers are taken at once.
       get().applySwitches()
     },
@@ -750,13 +802,13 @@ export const useRun = create<RunState>()((set, get) => {
     loadProject: (project) => {
       // Costs already spent stay on the bill; renders are tied to shot ids
       // that may have changed, so their tracking starts again.
-      set({ project, isSample: false, selectedShotId: null, renderJobs: {} })
+      set({ project, isSample: false, selectedShotId: null, renderJobs: {}, askResult: null })
       scheduleSave()
       get().applySwitches()
     },
 
     resetSample: () => {
-      set({ project: sintelProject, isSample: true, costs: [], renderJobs: {}, selectedShotId: null, paused: false })
+      set({ project: sintelProject, isSample: true, costs: [], renderJobs: {}, selectedShotId: null, paused: false, askResult: null })
       scheduleSave()
     },
 

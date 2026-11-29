@@ -3,6 +3,7 @@ import { useRun } from "@/store/run"
 import type { Project, Shot } from "@/types"
 import { LIP_SYNC_LABEL, RECIPE_LABEL, STATE_LABEL, STEP_LABEL, STEPS } from "@/types"
 import { cn } from "@/lib/utils"
+import { AskResultDialog } from "./inspector/Ask"
 import { ShotFrame, VoicePlayer } from "./inspector/ShotMedia"
 import { AnsweredQuestions, ApprovedClip, YourCall } from "./inspector/YourCall"
 
@@ -118,13 +119,20 @@ export function Inspector() {
   const project = useRun((s) => s.project)
   const shot = useRun((s) => s.project.shots.find((x) => x.id === s.selectedShotId))
 
+  // The notice after an ask sits with the panel, so closing it lands back here.
   if (!shot) {
     return (
       <div className="flex h-full flex-col justify-center px-6 text-center">
         <p className="text-sm text-text-1">Pick a shot</p>
         <p className="mt-1 text-xs text-text-2">Its frame, voice, questions and steps show here.</p>
+        <AskResultDialog />
       </div>
     )
   }
-  return <ShotDetails shot={shot} project={project} />
+  return (
+    <>
+      <ShotDetails shot={shot} project={project} />
+      <AskResultDialog />
+    </>
+  )
 }

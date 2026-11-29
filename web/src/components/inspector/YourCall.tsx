@@ -158,7 +158,7 @@ function AskingCard({ shot }: { shot: Shot }) {
 
   if (askInFlight(shot.id)) {
     return (
-      <Card title="The agent is reading this shot" aside={clock(seconds)} tone="run">
+      <Card title="AI is checking this shot" aside={clock(seconds)} tone="run">
         <p className="text-xs text-text-2">It asks only what the planner leaves unclear. The recipe comes next.</p>
       </Card>
     )
@@ -169,7 +169,7 @@ function AskingCard({ shot }: { shot: Shot }) {
   }
   return (
     <Card title="Questions" tone="plain">
-      <p className="text-xs leading-relaxed text-text-1">The page closed while the agent was reading this shot, so its answer was lost.</p>
+      <p className="text-xs leading-relaxed text-text-1">The page closed while the AI was checking this shot, so its answer was lost.</p>
       <Button
         size="sm"
         className="mt-3 w-full"
@@ -178,7 +178,7 @@ function AskingCard({ shot }: { shot: Shot }) {
           void askShots([shot.id])
         }}
       >
-        Ask again
+        Ask AI again
       </Button>
       <Button size="sm" variant="outline" className="mt-2 w-full" onClick={() => reopen("Interrupted: not asked")}>
         Continue without questions
@@ -200,6 +200,7 @@ function RecipeCard({ shot, project }: { shot: Shot; project: Project }) {
 
   return (
     <Card title="Recipe">
+      <AskQuestions shot={shot} />
       <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-2 gap-y-1 text-xs">
         <dt className="text-text-3">Voice</dt>
         <dd className="text-text-1">{VOICE_ROUTING_LABEL[voiceRouting(shot)]}</dd>
@@ -218,7 +219,6 @@ function RecipeCard({ shot, project }: { shot: Shot; project: Project }) {
         <dt className="text-text-3">Estimate</dt>
         <dd className="text-text-1">{costEstimate(w, h)}</dd>
       </dl>
-      <AskQuestions shot={shot} />
       <ShotCast shot={shot} />
       <label className="mt-3 block text-xs text-text-3" htmlFor={`prompt-${shot.id}`}>
         Prompt <span className="text-text-3">· drafted from the planner and your answers</span>

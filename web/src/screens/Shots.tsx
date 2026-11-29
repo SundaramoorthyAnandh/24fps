@@ -1,6 +1,7 @@
 import { useState } from "react"
-import { ImageIcon, Volume2 } from "lucide-react"
+import { ImageIcon, Sparkles, Volume2 } from "lucide-react"
 import { Inspector } from "@/components/Inspector"
+import { QuestionsBanner } from "@/components/inspector/Ask"
 import { StopStrip } from "@/components/StopStrip"
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
@@ -71,14 +72,17 @@ function statusOf(shot: Shot): { text: string; cls: string } {
 
 function ShotRow({ shot, selected, onSelect }: { shot: Shot; selected: boolean; onSelect: () => void }) {
   const status = statusOf(shot)
+  // The AI has questions here: marked so they stand out in a long list.
+  const hasQuestions = shot.steps.ask.state === "waiting"
   return (
     <li>
       <button
         type="button"
         onClick={onSelect}
         className={cn(
-          "flex w-full items-center gap-3 px-3 py-2 text-left hover:bg-raised focus-visible:ring-2 focus-visible:ring-neon focus-visible:outline-none",
+          "flex w-full items-center gap-3 border-l-2 border-transparent px-3 py-2 text-left hover:bg-raised focus-visible:ring-2 focus-visible:ring-neon focus-visible:outline-none",
           selected && "bg-raised",
+          hasQuestions && "border-neon",
         )}
       >
         <Thumb shot={shot} />
@@ -97,7 +101,10 @@ function ShotRow({ shot, selected, onSelect }: { shot: Shot; selected: boolean; 
           )}
         </span>
         <span className="flex shrink-0 flex-col items-end gap-1">
-          <span className={cn("text-xs", status.cls)}>{status.text}</span>
+          <span className={cn("flex items-center gap-1 text-xs", status.cls)}>
+            {hasQuestions && <Sparkles className="size-3" aria-hidden />}
+            {status.text}
+          </span>
           <Steps shot={shot} />
         </span>
       </button>
@@ -135,6 +142,7 @@ export function Shots() {
               {shots.length} shots · {shots.reduce((sum, s) => sum + s.seconds, 0).toFixed(0)} s
             </span>
           </div>
+          <QuestionsBanner shots={shots} />
 
           {view === "list" ? (
             <div className="min-h-0 flex-1 overflow-y-auto">
