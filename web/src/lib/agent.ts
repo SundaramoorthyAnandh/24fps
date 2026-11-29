@@ -1,5 +1,6 @@
-import type { CastMember, LipSync, Project, RecipeType, Scene, Seen, Shot, StepId, StepStatus } from "@/types"
-import { STEPS } from "@/types"
+import type { CastMember, LipSync, Project, Question, RecipeType, Scene, Seen, Shot, StepId, StepStatus } from "@/types"
+import { LIP_SYNC_LABEL, RECIPE_LABEL, STEPS } from "@/types"
+import { RECIPE_QUESTIONS } from "@/lib/recipe"
 
 /*
  * The agent (docs/flow.md, "Keeping the agent consistent"). It runs in the
@@ -233,8 +234,9 @@ export interface StoryPlan {
 function freshSteps(shot: ShotRead): Record<StepId, StepStatus> {
   const steps = {} as Record<StepId, StepStatus>
   for (const step of STEPS) steps[step] = { state: "idle" }
-  // The agent asks no per-shot questions yet, so the recipe is the first stop.
-  steps.ask = { state: "done", note: "No questions" }
+  // Questions are asked on demand from the recipe card (askQuestions), so the
+  // recipe is the first stop until then.
+  steps.ask = { state: "idle", note: "Not asked yet" }
   steps.recipe = { state: "waiting", note: "Your call" }
   // Nothing to render for a black shot; it is cut in at the edit.
   if (shot.recipeType === "black") {
@@ -368,6 +370,110 @@ export async function revisePrompt(
       },
     ],
   })
+}
+
+// ------------------------------------------------------- questions, per shot
+
+/** More than this and the person is filling in a form, not answering what is unclear. */
+export const QUESTIONS_PER_SHOT = 3
+
+const QUESTION_INSTRUCTIONS = `You prepare one shot of a film for an image-to-video model (LTX-2.5). You get the shot's row from the Shot Planner, the story's mood, who is seen in it, and its first frame.
+
+Ask the director only what the planner leaves genuinely unclear AND what would change the picture the model draws. Zero questions is the usual, correct answer: ask nothing when the planner already says enough. Never ask more than ${QUESTIONS_PER_SHOT}.
+
+Good things to ask about, only when the row and the frame leave them open: which way someone turns or moves, what an action looks like and when in the shot it happens, how big a movement is, an expression, what enters or leaves the frame, what a vague camera move does.
+
+Never ask about:
+- anything the row or the first frame already settles
+- sound, music, the voice, whether the voice goes into the render, or the shot's length (the app decides these itself)
+- the edit: fades, cuts, trims, black frames
+- anyone or anything not in this frame
+- render size, cost, or style choices the story's mood already sets
+
+Each question: one short plain sentence, under 25 words, naming what is unclear.
+Each option: a complete sentence in the present tense that can be pasted into a video prompt as it stands, describing only what is in frame (for example "She turns her head to the left first."). Two or three options that exclude each other. Never use negatives such as "no helmet".
+suggested is the index of the option most faithful to the planner and the story's mood.
+id: a short kebab-case name for what is asked, such as turn-direction. Never "voice-routing" or "length".`
+
+const QUESTION_SCHEMA: Schema = {
+  name: "shot_questions",
+  schema: {
+    type: "object",
+    additionalProperties: false,
+    required: ["questions"],
+    properties: {
+      questions: {
+        type: "array",
+        items: {
+          type: "object",
+          additionalProperties: false,
+          required: ["id", "text", "options", "suggested"],
+          properties: {
+            id: str,
+            text: str,
+            options: { type: "array", items: str },
+            suggested: { type: "integer", description: "Index into options" },
+          },
+        },
+      },
+    },
+  },
+}
+
+function shotForQuestions(shot: Shot, intent: string): string {
+  const voice = shot.voice
+    ? `${shot.voice.speaker}: "${shot.voice.line}"${shot.voice.seconds !== undefined ? ` (${shot.voice.seconds.toFixed(1)} s)` : ""}`
+    : "none"
+  const seen = shot.seen === undefined ? "not matched yet" : shot.seen.map((s) => s.look || s.name).join(" ") || "nobody"
+  return [
+    `Story mood: ${intent || "not given"}`,
+    `Shot ${shot.id}, ${shot.seconds.toFixed(1)} s`,
+    `Framing: ${shot.framing}`,
+    `Camera: ${shot.camera}`,
+    `What we see: ${shot.whatWeSee}`,
+    `Emotion: ${shot.emotion}`,
+    `Sound: ${shot.sound}`,
+    `Lip sync: ${LIP_SYNC_LABEL[shot.lipSync]}`,
+    `Recipe: ${RECIPE_LABEL[shot.recipeType]}`,
+    `Voice: ${voice}`,
+    `Who is seen: ${seen}`,
+  ].join("\n")
+}
+
+/** Whatever the model answers, keep only questions the cards and the recipe can use. */
+function usableQuestions(read: Question[]): Question[] {
+  const ids = new Set<string>()
+  const out: Question[] = []
+  for (const q of read) {
+    const id = q.id.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")
+    const options = [...new Set(q.options.map((o) => o.trim()).filter(Boolean))]
+    if (!id || ids.has(id) || RECIPE_QUESTIONS.has(id) || !q.text.trim() || options.length < 2) continue
+    ids.add(id)
+    const picked = q.options[q.suggested]?.trim()
+    out.push({ id, text: q.text.trim(), options, suggested: Math.max(0, picked ? options.indexOf(picked) : 0) })
+    if (out.length === QUESTIONS_PER_SHOT) break
+  }
+  return out
+}
+
+/** One call per shot: what the planner leaves unclear, each with a suggested answer. Often nothing. */
+export async function askQuestions(
+  cfg: AgentConfig,
+  input: { shot: Shot; intent: string; frame?: string },
+): Promise<Question[]> {
+  const parts: Part[] = [{ type: "input_text", text: shotForQuestions(input.shot, input.intent) }]
+  if (input.frame) {
+    parts.push({ type: "input_text", text: "First frame:" }, { type: "input_image", image_url: input.frame, detail: "low" })
+  } else {
+    parts.push({ type: "input_text", text: "(no first frame)" })
+  }
+  const read = await ask<{ questions: Question[] }>(cfg, {
+    instructions: QUESTION_INSTRUCTIONS,
+    schema: QUESTION_SCHEMA,
+    maxTokens: 4000,
+    parts,
+  })
+  return usableQuestions(read.questions)
 }
 
 // ------------------------------------------------- characters, shot by shot

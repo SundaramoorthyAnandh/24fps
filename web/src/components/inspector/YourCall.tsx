@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
-import { useRun } from "@/store/run"
+import { askInFlight, useRun } from "@/store/run"
 import { useSettings } from "@/store/settings"
 import { draftPrompt, framesFor, promptFor, recipeLength, VOICE_ROUTING_LABEL, voiceRouting } from "@/lib/recipe"
 import { costEstimate, GPU_PRICE_PER_SECOND } from "@/lib/renderService"
@@ -10,8 +10,9 @@ import { cn } from "@/lib/utils"
 import type { Project, Question, Shot } from "@/types"
 import { ConfirmDialog } from "../ConfirmDialog"
 import { StopRenderDialog } from "../StopDialogs"
+import { AskQuestions } from "./Ask"
 import { ShotCast } from "./Cast"
-import { MissingLooks, RedoPanel, Takes, useClipUrl } from "./Redo"
+import { MissingAnswers, MissingLooks, RedoPanel, Takes, useClipUrl } from "./Redo"
 
 /*
  * "Your call" and live render state for one shot, at the top of the inspector
@@ -149,6 +150,43 @@ function MissingQuestionsCard({ shot }: { shot: Shot }) {
   )
 }
 
+/** The agent is reading this shot, or was when the page closed and its answer was lost. */
+function AskingCard({ shot }: { shot: Shot }) {
+  const setStep = useRun((s) => s.setStep)
+  const askShots = useRun((s) => s.askShots)
+  const seconds = useElapsed(shot.steps.ask.startedAt)
+
+  if (askInFlight(shot.id)) {
+    return (
+      <Card title="AI is checking this shot" aside={clock(seconds)} tone="run">
+        <p className="text-xs text-text-2">It asks only what the planner leaves unclear. The recipe comes next.</p>
+      </Card>
+    )
+  }
+  const reopen = (note: string) => {
+    setStep(shot.id, "ask", { state: "failed", note })
+    setStep(shot.id, "recipe", { state: "waiting", note: "Your call" })
+  }
+  return (
+    <Card title="Questions" tone="plain">
+      <p className="text-xs leading-relaxed text-text-1">The page closed while the AI was checking this shot, so its answer was lost.</p>
+      <Button
+        size="sm"
+        className="mt-3 w-full"
+        onClick={() => {
+          reopen("Interrupted")
+          void askShots([shot.id])
+        }}
+      >
+        Ask AI again
+      </Button>
+      <Button size="sm" variant="outline" className="mt-2 w-full" onClick={() => reopen("Interrupted: not asked")}>
+        Continue without questions
+      </Button>
+    </Card>
+  )
+}
+
 // ------------------------------------------------------------------ recipe
 
 function RecipeCard({ shot, project }: { shot: Shot; project: Project }) {
@@ -162,6 +200,7 @@ function RecipeCard({ shot, project }: { shot: Shot; project: Project }) {
 
   return (
     <Card title="Recipe">
+      <AskQuestions shot={shot} />
       <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-2 gap-y-1 text-xs">
         <dt className="text-text-3">Voice</dt>
         <dd className="text-text-1">{VOICE_ROUTING_LABEL[voiceRouting(shot)]}</dd>
@@ -182,7 +221,7 @@ function RecipeCard({ shot, project }: { shot: Shot; project: Project }) {
       </dl>
       <ShotCast shot={shot} />
       <label className="mt-3 block text-xs text-text-3" htmlFor={`prompt-${shot.id}`}>
-        Prompt <span className="text-text-3">· draft from the planner until the agent is connected</span>
+        Prompt <span className="text-text-3">· drafted from the planner and your answers</span>
       </label>
       <Textarea
         id={`prompt-${shot.id}`}
@@ -191,6 +230,7 @@ function RecipeCard({ shot, project }: { shot: Shot; project: Project }) {
         className="mt-1 min-h-28 text-xs leading-relaxed"
       />
       <MissingLooks shot={shot} prompt={prompt} onAdd={(next) => setPrompt(shot.id, next)} />
+      <MissingAnswers shot={shot} prompt={prompt} onAdd={(next) => setPrompt(shot.id, next)} />
       <Button size="sm" className="mt-3 w-full" onClick={() => setAsking(true)}>
         Approve and render
       </Button>
@@ -350,6 +390,7 @@ export function ApprovedClip({ shot }: { shot: Shot }) {
 
 export function YourCall({ shot, project }: { shot: Shot; project: Project }) {
   const { ask, recipe, render, review } = shot.steps
+  if (ask.state === "running") return <AskingCard shot={shot} />
   if (ask.state === "waiting") {
     const open = (shot.questions ?? []).filter((q) => q.answer === undefined)
     const total = shot.questions?.length ?? 0
