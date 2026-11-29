@@ -1,4 +1,7 @@
+import { StitchButton } from "@/components/StitchButton"
 import { Button } from "@/components/ui/button"
+import { approvedCount, FILM_FOLDER } from "@/lib/stitch"
+import { useFilmFolder } from "@/store/film"
 import { useRun } from "@/store/run"
 import { useStories } from "@/store/stories"
 import type { Shot } from "@/types"
@@ -18,6 +21,23 @@ function counts(shots: Shot[]) {
   }
 }
 
+/** The whole story as one film, at the top of the scene list. */
+function FilmRow() {
+  const project = useRun((s) => s.project)
+  const filmFolder = useFilmFolder((s) => s.handle?.name)
+  return (
+    <div className="mt-6 flex items-center gap-4 rounded-lg border border-line bg-surface px-4 py-3">
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm text-text-1">Film</span>
+        <span className="tabular block text-xs text-text-2">
+          {approvedCount(project)} of {project.shots.length} clips approved · saved to {filmFolder ?? "outs"}/{FILM_FOLDER}/
+        </span>
+      </span>
+      <StitchButton label="Stitch all scenes" />
+    </div>
+  )
+}
+
 export function Scenes() {
   const project = useRun((s) => s.project)
   const go = useStories((s) => s.go)
@@ -28,7 +48,9 @@ export function Scenes() {
         <h1 className="text-lg font-medium text-text-1">{project.title}</h1>
         <p className="mt-1 text-sm text-text-2">{project.intent}</p>
 
-        <ul className="mt-6 divide-y divide-line overflow-hidden rounded-lg border border-line bg-surface">
+        <FilmRow />
+
+        <ul className="mt-4 divide-y divide-line overflow-hidden rounded-lg border border-line bg-surface">
           {project.scenes.map((scene) => {
             const c = counts(project.shots.filter((s) => s.sceneId === scene.id))
             return (

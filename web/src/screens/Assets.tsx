@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from "react"
 import { AlertTriangle, Check, FileText, Image as ImageIcon, Sparkles, Volume2, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { AssetTabs, ClutterList } from "@/components/assets/AssetTabs"
 import { FileList } from "@/components/assets/FileList"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { FilePreview } from "@/components/assets/FilePreview"
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet"
 import { useIsWide } from "@/lib/useIsWide"
 import { AgentError, readStory, type CharacterRead, type Finding } from "@/lib/agent"
-import { assetsForShot, indexAssets } from "@/lib/assets"
+import { assetsForShot, indexAssets, isClutter } from "@/lib/assets"
 import { useRun } from "@/store/run"
 import { useSettings } from "@/store/settings"
 import { useStories } from "@/store/stories"
@@ -60,6 +62,9 @@ function FindingRow({ finding }: { finding: Finding }) {
   )
 }
 
+type View = "tabs" | "folders"
+const VIEW_KEY = "24fps-assets-view"
+
 export function Assets() {
   const story = useStories((s) => s.stories.find((x) => x.id === s.currentId))
   const go = useStories((s) => s.go)
@@ -86,11 +91,19 @@ export function Assets() {
   const wide = useIsWide()
   const excluded = useMemo(() => new Set(story?.excluded ?? []), [story?.excluded])
 
-  // Everything in the folder, for the list; only the ticked files go further.
-  const allFiles = useMemo(() => indexAssets(paths ?? []), [paths])
-  const includedPaths = useMemo(() => (paths ?? []).filter((p) => !excluded.has(p)), [paths, excluded])
+  // Tabs by default; the folder view is one click away and remembered.
+  const [view, setView] = useState<View>(() => (localStorage.getItem(VIEW_KEY) === "folders" ? "folders" : "tabs"))
+  const [showClutter, setShowClutter] = useState(false)
+
+  // Everything in the folder, minus clutter (dot files, hidden folders,
+  // unusable formats); only the ticked files go further.
+  const everything = useMemo(() => indexAssets(paths ?? []), [paths])
+  const clutter = useMemo(() => everything.all.filter(isClutter), [everything])
+  const visiblePaths = useMemo(() => everything.all.filter((a) => !isClutter(a)).map((a) => a.path), [everything])
+  const allFiles = useMemo(() => indexAssets(visiblePaths), [visiblePaths])
+  const includedPaths = useMemo(() => visiblePaths.filter((p) => !excluded.has(p)), [visiblePaths, excluded])
   const index = useMemo(() => indexAssets(includedPaths), [includedPaths])
-  const preview = allFiles.all.find((a) => a.path === previewPath) ?? null
+  const preview = everything.all.find((a) => a.path === previewPath) ?? null
 
   useEffect(() => {
     // Keep the chosen script only while it is still ticked.
@@ -163,20 +176,18 @@ export function Assets() {
         <div className="mx-auto w-full max-w-5xl px-6 py-8">
         <div className="flex flex-wrap items-baseline justify-between gap-4">
           <div>
-            <h1 className="text-lg font-medium text-text-1">{story?.name ?? project.title}</h1>
+            <h1 className="text-lg font-medium text-text-1">Assets</h1>
             <p className="tabular mt-1 text-sm text-text-2">
               {folderName} ·{" "}
               {paths === null
                 ? "reading…"
-                : excluded.size > 0
-                  ? `${includedPaths.length} of ${paths.length} files`
-                  : `${paths.length} files`}
+                : `${includedPaths.length} of ${visiblePaths.length} files go to the agent`}
             </p>
           </div>
           <div className="flex items-center gap-2">
             <Button size="sm" onClick={check} disabled={checking || !openaiKey}>
               <Sparkles data-icon="inline-start" />
-              {checking ? "The agent is reading…" : findings ? "Check again" : "Check with the agent"}
+              {checking ? "The agent is reading…" : findings ? "Validate again" : "Validate with agent"}
             </Button>
             <Button size="sm" variant={findings && problems === 0 ? "default" : "outline"} onClick={() => go("scenes")}>
               Scenes
@@ -223,38 +234,81 @@ export function Assets() {
           <Group icon={Volume2} title="Voice lines" count={index.voices.length} />
         </div>
 
-        <FileList
-          index={allFiles}
-          excluded={excluded}
-          onChange={(next) => story && setExcluded(story.id, next)}
-          selected={previewPath}
-          onSelect={setPreviewPath}
-        />
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            size="sm"
+            value={view}
+            onValueChange={(v) => {
+              if (!v) return
+              setView(v as View)
+              localStorage.setItem(VIEW_KEY, v)
+            }}
+            aria-label="How to show the files"
+          >
+            <ToggleGroupItem value="tabs">Tab view</ToggleGroupItem>
+            <ToggleGroupItem value="folders">Folder view</ToggleGroupItem>
+          </ToggleGroup>
+          {clutter.length > 0 && (
+            <span className="text-xs text-text-3">
+              {clutter.length} hidden or unusable {clutter.length === 1 ? "file" : "files"} left out, never sent to the agent ·{" "}
+              <button type="button" className="text-text-2 underline-offset-2 hover:underline" onClick={() => setShowClutter(!showClutter)}>
+                {showClutter ? "Hide" : "Show"}
+              </button>
+            </span>
+          )}
+        </div>
+        {showClutter && <ClutterList assets={clutter} />}
 
-        {findings && (
-          <section className="mt-6">
-            <h2 className="text-sm font-medium text-text-1">What the agent found</h2>
-            <ul className="mt-2 divide-y divide-line overflow-hidden rounded-lg border border-line bg-surface">
-              {findings.map((f, i) => (
-                <FindingRow key={`${f.title}-${i}`} finding={f} />
-              ))}
-            </ul>
-          </section>
-        )}
+        {view === "tabs" ? (
+          <AssetTabs
+            index={allFiles}
+            excluded={excluded}
+            onExclude={(next) => story && setExcluded(story.id, next)}
+            selected={previewPath}
+            onSelect={setPreviewPath}
+            scriptPath={scriptPath}
+            onScript={setScriptPath}
+            findings={findings}
+            shots={isSample ? null : project.shots}
+          />
+        ) : (
+          <>
+          <FileList
+            index={allFiles}
+            excluded={excluded}
+            onChange={(next) => story && setExcluded(story.id, next)}
+            selected={previewPath}
+            onSelect={setPreviewPath}
+          />
 
-        {coverage && coverage.length > 0 && (
-          <section className="mt-6">
-            <h2 className="text-sm font-medium text-text-1">Each shot's files</h2>
-            <ul className="mt-2 grid gap-px overflow-hidden rounded-lg border border-line bg-line sm:grid-cols-2 lg:grid-cols-3">
-              {coverage.map((c) => (
-                <li key={c.id} className="flex items-center gap-3 bg-surface px-4 py-2 text-xs">
-                  <span className="tabular flex-1 text-text-1">{c.id}</span>
-                  <span className={c.image ? "text-text-2" : "text-err"}>{c.image ? "image" : "no image"}</span>
-                  <span className={c.voice ? "text-text-2" : "text-text-3"}>{c.voice ? "voice" : "no voice"}</span>
-                </li>
-              ))}
-            </ul>
-          </section>
+          {findings && (
+            <section className="mt-6">
+              <h2 className="text-sm font-medium text-text-1">What the agent found</h2>
+              <ul className="mt-2 divide-y divide-line overflow-hidden rounded-lg border border-line bg-surface">
+                {findings.map((f, i) => (
+                  <FindingRow key={`${f.title}-${i}`} finding={f} />
+                ))}
+              </ul>
+            </section>
+          )}
+
+          {coverage && coverage.length > 0 && (
+            <section className="mt-6">
+              <h2 className="text-sm font-medium text-text-1">Each shot's files</h2>
+              <ul className="mt-2 grid gap-px overflow-hidden rounded-lg border border-line bg-line sm:grid-cols-2 lg:grid-cols-3">
+                {coverage.map((c) => (
+                  <li key={c.id} className="flex items-center gap-3 bg-surface px-4 py-2 text-xs">
+                    <span className="tabular flex-1 text-text-1">{c.id}</span>
+                    <span className={c.image ? "text-text-2" : "text-err"}>{c.image ? "image" : "no image"}</span>
+                    <span className={c.voice ? "text-text-2" : "text-text-3"}>{c.voice ? "voice" : "no voice"}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          </>
         )}
 
         {isSample && (

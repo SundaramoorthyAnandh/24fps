@@ -2,6 +2,7 @@ import { useState } from "react"
 import { ImageIcon, Sparkles, Volume2 } from "lucide-react"
 import { Inspector } from "@/components/Inspector"
 import { QuestionsBanner } from "@/components/inspector/Ask"
+import { StitchButton } from "@/components/StitchButton"
 import { StopStrip } from "@/components/StopStrip"
 import { Sheet, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
@@ -140,6 +141,10 @@ export function Shots() {
             </ToggleGroup>
             <span className="tabular text-xs text-text-3">
               {shots.length} shots · {shots.reduce((sum, s) => sum + s.seconds, 0).toFixed(0)} s
+            </span>
+            <span className="ml-auto flex items-center gap-2">
+              {sceneId && <StitchButton sceneId={sceneId} label="Stitch this scene" />}
+              <StitchButton label="Stitch all scenes" variant="outline" />
             </span>
           </div>
           <QuestionsBanner shots={shots} />

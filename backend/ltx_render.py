@@ -32,6 +32,10 @@ REPO_ID = "Lightricks/LTX-2.5"
 MODELS_DIR = "/models"
 LTX_DIR = f"{MODELS_DIR}/ltx-2.5"
 RENDERS_DIR = "/renders"
+# The built app, served by this same service so the browser and the service
+# share one address and no CORS rule is needed (docs/flow.md, decision 59).
+SITE_DIR = "/site"
+WEB_DIST = Path(__file__).parent.parent / "web" / "dist"
 
 # Price per second, from modal.com/pricing (2026-11-28). Used by the cost meter.
 GPU = "H200"
@@ -76,6 +80,20 @@ render_image = (
 )
 
 api_image = modal.Image.debian_slim(python_version="3.12").pip_install("fastapi[standard]>=0.115")
+# Built by `npm run build:hosted` in web/, which leaves the render token out of
+# the bundle and stamps the folder. No folder at all is fine: the service then
+# answers only the app running on localhost, exactly as it did before. A folder
+# without the stamp came from a plain `npm run build`, which bakes the token
+# into the JavaScript, so deploying it would hand the token to everyone.
+HOSTED_STAMP = "hosted-build.json"
+if WEB_DIST.is_dir():
+    if not (WEB_DIST / HOSTED_STAMP).is_file():
+        raise RuntimeError(
+            f"{WEB_DIST} has no {HOSTED_STAMP}, so it was built with `npm run build`, "
+            "which bakes the render token into the JavaScript. Run `npm run build:hosted` "
+            "in web/ before deploying, or delete web/dist to deploy the service alone."
+        )
+    api_image = api_image.add_local_dir(WEB_DIST, remote_path=SITE_DIR)
 
 
 # --------------------------------------------------------------------------- models
@@ -335,6 +353,13 @@ def api():
         stopped.pop("job_id", None)
         jobs[job_id] = stopped
         return {**stopped, "job_id": job_id}
+
+    # Last, so every /renders route above wins over a file of the same name.
+    # The app is one page, so html=True serving index.html at "/" is all it needs.
+    if Path(SITE_DIR).is_dir():
+        from fastapi.staticfiles import StaticFiles
+
+        web.mount("/", StaticFiles(directory=SITE_DIR, html=True), name="site")
 
     return web
 

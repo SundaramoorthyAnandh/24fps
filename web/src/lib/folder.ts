@@ -100,6 +100,20 @@ export async function writeFile(
   await writable.close()
 }
 
+/** True if a file is at this path in the project folder. Creates nothing. */
+export async function fileExists(root: FileSystemDirectoryHandle, path: string): Promise<boolean> {
+  const parts = path.split("/")
+  const name = parts.pop()!
+  try {
+    let dir = root
+    for (const part of parts) dir = await dir.getDirectoryHandle(part)
+    await dir.getFileHandle(name)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** Read a text file from the project folder; undefined if it doesn't exist. */
 export async function readText(root: FileSystemDirectoryHandle, path: string): Promise<string | undefined> {
   const parts = path.split("/")

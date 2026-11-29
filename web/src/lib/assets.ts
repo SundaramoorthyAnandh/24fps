@@ -84,3 +84,21 @@ export function characterNames(index: AssetIndex): string[] {
   const names = index.characters.map((a) => a.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim())
   return [...new Set(names)].sort()
 }
+
+/**
+ * Files nobody means as input: dot files (.DS_Store, .gitkeep), anything in a
+ * hidden folder, and formats the model can't use. They are not listed by
+ * default and never named to the agent (docs/flow.md, decision 56).
+ */
+export function isClutter(asset: Asset): boolean {
+  return asset.kind === "other" || asset.path.split("/").some((part) => part.startsWith("."))
+}
+
+/** The scene a file belongs to, from its name or folders ("S01"), or null. */
+export function sceneOf(path: string): string | null {
+  const flat = path.toLowerCase().replace(/[^a-z0-9]/g, "")
+  const n = shotNumbers(path)
+  if (n) return `S${String(n.scene).padStart(2, "0")}`
+  const m = /scene0*(\d+)/.exec(flat)
+  return m ? `S${m[1].padStart(2, "0")}` : null
+}

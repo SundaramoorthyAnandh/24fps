@@ -13,7 +13,7 @@ import { formatSize } from "./FilePreview"
  * sees them, so it can neither match them to a shot nor call them strays.
  */
 
-const KIND_LABEL: Record<Asset["kind"], string> = {
+export const KIND_LABEL: Record<Asset["kind"], string> = {
   script: "script",
   character: "character",
   image: "image",
@@ -32,7 +32,7 @@ const KIND_ICON: Record<Asset["kind"], typeof FileText> = {
 /** Pictures past this many are listed without a thumbnail, to keep it quick. */
 const THUMB_LIMIT = 120
 
-interface FileInfo {
+export interface FileInfo {
   size: number
   url?: string
 }
@@ -42,7 +42,7 @@ interface FileInfo {
  * handle gives its size without reading the bytes, and an object URL points
  * at the file on disk rather than copying it into memory.
  */
-function useFileInfo(assets: Asset[]): Record<string, FileInfo> {
+export function useFileInfo(assets: Asset[]): Record<string, FileInfo> {
   const projectFile = useRun((s) => s.projectFile)
   const [info, setInfo] = useState<Record<string, FileInfo>>({})
 
@@ -79,7 +79,7 @@ function useFileInfo(assets: Asset[]): Record<string, FileInfo> {
 }
 
 /** A checkbox that can also show "some of these" for a folder. */
-function TriCheckbox({
+export function TriCheckbox({
   checked,
   someChecked,
   onChange,
@@ -106,7 +106,7 @@ function TriCheckbox({
   )
 }
 
-function Thumb({ asset, info }: { asset: Asset; info?: FileInfo }) {
+export function Thumb({ asset, info }: { asset: Asset; info?: FileInfo }) {
   const Icon = KIND_ICON[asset.kind]
   return (
     <span className="flex h-6 w-10 shrink-0 items-center justify-center overflow-hidden rounded-sm border border-line bg-raised">
