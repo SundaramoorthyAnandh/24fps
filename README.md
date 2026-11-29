@@ -10,7 +10,7 @@ The full design, decisions and plan are in [docs/flow.md](docs/flow.md).
 
 | Folder | What it is | State |
 |---|---|---|
-| `web/` | The app: React 19, TypeScript, Vite, Tailwind v4, shadcn/ui, React Flow | Stories, asset check, scenes, shots. The agent reads the Shot Planner PDF into scenes and shots and says what the folder is missing. Recipe, real renders on Modal with Pause and Stop, clip review, progress in `run.json`. Per-shot questions are still the sample's |
+| `web/` | The app: React 19, TypeScript, Vite, Tailwind v4, shadcn/ui, React Flow | Stories, asset check, scenes, shots. The agent reads the Shot Planner PDF into scenes and shots and says what the folder is missing. Recipe, real renders on Modal with Pause and Stop, clip review, progress in `run.json`. Stitch (Scenes screen) joins the approved clips into one film in the browser, with black shots, trims and fades. Per-shot questions are still the sample's |
 | `backend/` | Modal app: model download, the render function, and the web service the app calls | Deployed; renders with and without a voice tested (about 90 s and $0.11 each on an H200, at the old 1344×576); stop tested. Size and steps now come from Settings |
 | `docs/flow.md` | Design and decisions | Up to date |
 | `samples/`, `outputs/` | Sample media and generated clips | Not in git |

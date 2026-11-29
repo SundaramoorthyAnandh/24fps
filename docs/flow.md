@@ -293,7 +293,8 @@ left (starting credit minus what the meter has counted).
 | Project folder | Browser, with the person's permission | Reads the inputs, saves clips and reports |
 | Cost ledger | Browser, saved to the folder | Tokens, dollars and GPU seconds per call, per shot |
 | OpenAI API | Outside service | Text and vision, called with the person's key |
-| Modal | Outside service, our deployment | LTX-2.5 render (GPU) and the ffmpeg edit |
+| Modal | Outside service, our deployment | LTX-2.5 render (GPU) |
+| The edit (ffmpeg.wasm) | Browser | Joins the approved clips into the film, makes black shots, trims and fades (see "The edit") |
 
 ## Saving files
 
@@ -309,7 +310,8 @@ outputs/
     ...
   scene-02/
     S02_SH01.mp4
-  film.mp4          (all clips joined)
+  film/
+    <story>_film_<date>_<time>.mp4   (all clips joined; a new file every time)
   cost-report.csv   (tokens and cost per shot)
 ```
 
@@ -330,6 +332,73 @@ This only works in Chromium browsers (Chrome, Edge and others). The app checks
 for folder access when it opens. A browser without it, including Firefox,
 Safari, or a Chromium browser that switches it off (Brave, as far as I know),
 sees a "please use Chrome or Edge" screen instead of the app.
+
+## The edit (built 2026-11-29)
+
+The approved clips, in shot order, become one film. It runs in the browser
+with ffmpeg.wasm, not on Modal: no GPU money, and the clips never leave the
+person's computer.
+
+**Where.** The Scenes screen has a "Film" row with a Stitch button. It stays
+disabled, with a tooltip saying why, until at least 2 clips are approved.
+
+**The person sees the list first.** Stitch opens a dialog listing every shot
+in order: in the film, a black clip (with which voice line), or left out and
+why (not rendered, not approved, clip missing). Shots the planner fades show
+"Fade in" / "Fade out" switched on; each can be switched before stitching.
+Nothing runs until "Stitch N shots".
+
+**How it joins.**
+
+1. ffmpeg.wasm loads on the first Stitch press only. It is the single-thread
+   core (`@ffmpeg/core` 0.12.10, with `@ffmpeg/ffmpeg` 0.12.15, both pinned),
+   so no SharedArrayBuffer and no special HTTP headers. The app serves it
+   itself from `/ffmpeg/` (copied from `node_modules` before `dev` and
+   `build`, git-ignored); no CDN.
+2. Every clip's format is read with ffprobe. Width, height, fps, codec,
+   pixel format and sound (codec, rate, channels) must be the same in all of
+   them; otherwise the stitch refuses and names the odd clips.
+3. Black shots (`recipeType: "black"`): a black clip of the planned length,
+   with the shot's voice line from the start and silence after it, encoded
+   like the rendered clips (size, fps, pixel format, H.264 profile and
+   level, colour tags, track timescale, AAC rate and channels). It is
+   checked against them before the join.
+4. Trims and fades: a clip longer than planned (LTX rounds frame counts up
+   to 8k + 1) is cut to the planned length, and a faded shot gets a 1 s
+   fade (a third of the shot if it is shorter than 3 s). Only these clips
+   are re-encoded, at CRF 16 with the same settings; sound is re-encoded
+   only when it is cut. The fade is picture only, so a voice line is never
+   faded.
+5. Everything joins with the concat demuxer and `-c copy`. Each entry ends
+   at its own video length (`outpoint`).
+6. The film is saved to `outputs/film/<story>_film_<date>_<time>.mp4`, never
+   over an earlier one, and plays in the dialog.
+
+Progress is shown per step, Cancel stops ffmpeg at once (the next Stitch
+loads it again), and errors say what to do: ffmpeg not loading, the browser
+running out of memory, the folder needing to be allowed again.
+
+**The planned length** is the recipe's (`recipeLength`): the planner's
+seconds, or the voice line's when it is longer, so a fitted shot doesn't lose
+the end of its line.
+
+**Measured, 2026-11-29**, on the Sintel reference clips (1920×818, H.264 High
+4.0, AAC 48 kHz stereo):
+
+- A black clip made this way joined between real clips with 0 decode errors,
+  exactly the expected frame count, and played through in Chrome with 0
+  corrupted frames
+- Trimming with `-c copy` and an `outpoint` is not exact: with B-frames it
+  kept 2 frames too many (410 instead of 408), and their timestamps collided
+  with the next clip. So trims re-encode
+- Re-encoding in the browser runs at about 4.6 frames a second at
+  1920×818: about 26 s for a 5 s clip
+- The reference clips carry a data stream about 749 s long; without the
+  `outpoint` per clip, the join would leave a 12-minute gap after each one
+
+**Not done.** The film isn't recorded in `run.json`, and there is no cost
+report yet. Fades are found in the planner's words ("fade in", "fade out",
+"fades to black"), as the planner has no fade field.
 
 ## Decisions
 
@@ -385,6 +454,11 @@ sees a "please use Chrome or Edge" screen instead of the app.
 | 48 | Up to 3 renders run at once; Settings offers 1, 2 or 3 (3 by default). The rest wait in the queue | Decided | Each render has its own GPU and costs the same, so this only saves waiting. The spending cap (decision 47) also sets aside the cost of renders still running. A shot leaves the queue before anything else happens, so two quick approvals can't start it twice. Replaces "overlap is off until they turn it on" in decision 3 |
 | 49 | At the spending cap there are two ways on: raise it and press Resume, or "Carry on anyway", which asks first and lets through only the shots waiting at that moment | Decided | The button used to resume and stop again at once. One click never switches the cap off: later approvals meet it again, and so does a reload. Changing the cap doesn't resume by itself, because clearing the box to type a new number briefly means "no cap" |
 | 50 | Every shot that has a voice line sends it into the render, not just the shots with the speaker on screen. Whether a mouth moves is carried by the prompt instead: an off-screen line says so and asks for closed mouths. A black shot still renders nothing, so its voice waits for the edit | Decided | Replaces 9. Under 9 only 5 of Sintel's 13 shots came out with sound, and the edit step that would add the rest does not exist, so most clips were silent. Measured: a voice-in clip carries its line at -22.9 dBFS, a voice-after one came out at -41 dBFS, which is inaudible. The risk 9 guarded against (mouths moving when nobody should speak) now rests on the prompt and has not been tested |
+| 51 | The edit runs in the browser with ffmpeg.wasm (single-thread core, pinned, served by the app, loaded on the first Stitch press), not on Modal | Decided | No GPU cost, clips never leave the computer, and the single-thread core needs no SharedArrayBuffer or special headers. Replaces "the ffmpeg edit" on Modal |
+| 52 | Clips are joined with the concat demuxer and `-c copy`; clips that differ in size, fps or streams are refused and named, not scaled | Decided | No re-encoding and no quality loss for clips that need nothing; refusing is clearer than a silent rescale |
+| 53 | Black shots, trims and fades are made as clips encoded exactly like the rendered ones, so the film still joins with `-c copy`. Only clips that need a trim or a fade are re-encoded (CRF 16) | Decided | A `-c copy` trim keeps extra B-frames whose timestamps collide with the next clip (measured); re-encoding only what changes keeps the rest lossless |
+| 54 | Fades are suggested from the planner's words and switched per shot in the Stitch dialog; picture only, never the voice | Decided | The planner has no fade field; the person decides |
+| 55 | Every stitch writes a new film, `outputs/film/<story>_film_<date>_<time>.mp4`; nothing is ever written over | Decided | Earlier films stay to compare against |
 
 ## Render quality (set 2026-11-29)
 
@@ -729,7 +803,7 @@ but the flow does not change.
 ## Team split (proposed)
 
 - Senior: agent, orchestration, Modal render
-- Junior 1: edit step with ffmpeg on Modal (clear right answers, easy to test)
+- Junior 1: edit step with ffmpeg in the browser (ffmpeg.wasm; see "The edit")
 - Junior 2: shot board and settings screens, built against fake data first
 
 ## Open
