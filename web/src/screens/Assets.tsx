@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react"
-import { AlertTriangle, Check, FileText, Image as ImageIcon, Sparkles, Volume2, X } from "lucide-react"
+import { AlertTriangle, Check, ChevronRight, FileText, Image as ImageIcon, Loader2, Sparkles, Volume2, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { AssetTabs, ClutterList } from "@/components/assets/AssetTabs"
 import { FileList } from "@/components/assets/FileList"
@@ -32,13 +32,13 @@ function Group({
   children?: React.ReactNode
 }) {
   return (
-    <div className="rounded-lg border border-line bg-surface p-4">
+    <div className="min-w-0 rounded-lg border border-line bg-surface p-4">
       <div className="flex items-center gap-2">
         <Icon className="size-4 shrink-0 text-text-2" aria-hidden />
         <h3 className="text-sm text-text-1">{title}</h3>
         <span className="tabular ml-auto text-sm text-text-1">{count}</span>
       </div>
-      {children && <div className="mt-2 text-xs text-text-2">{children}</div>}
+      {children && <div className="mt-2 min-w-0 text-xs text-text-2">{children}</div>}
     </div>
   )
 }
@@ -189,8 +189,15 @@ export function Assets() {
               <Sparkles data-icon="inline-start" />
               {checking ? "The agent is reading…" : findings ? "Validate again" : "Validate with agent"}
             </Button>
-            <Button size="sm" variant={findings && problems === 0 ? "default" : "outline"} onClick={() => go("scenes")}>
-              Scenes
+            <Button
+              size="sm"
+              variant={findings && problems === 0 ? "default" : "outline"}
+              onClick={() => go("scenes")}
+              disabled={checking}
+              title={checking ? "Wait for the agent to finish: it is building the scenes" : undefined}
+            >
+              Go to Scenes
+              <ChevronRight data-icon="inline-end" />
             </Button>
           </div>
         </div>
@@ -205,7 +212,9 @@ export function Assets() {
             {index.scripts.length === 0 ? (
               <span className="text-text-3">No PDF found</span>
             ) : index.scripts.length === 1 ? (
-              <span className="tabular truncate">{index.scripts[0].name}</span>
+              <span className="tabular block truncate" title={index.scripts[0].name}>
+                {index.scripts[0].name}
+              </span>
             ) : (
               <select
                 value={scriptPath ?? ""}
@@ -261,6 +270,17 @@ export function Assets() {
         </div>
         {showClutter && <ClutterList assets={clutter} />}
 
+        {checking && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mt-4 flex items-center gap-3 rounded-lg border border-run/50 bg-surface px-4 py-3"
+          >
+            <Loader2 className="size-4 shrink-0 text-run motion-safe:animate-spin" aria-hidden />
+            <span className="text-sm text-text-1">The agent is looking into your assets. Please wait.</span>
+          </div>
+        )}
+
         {view === "tabs" ? (
           <AssetTabs
             index={allFiles}
@@ -271,7 +291,10 @@ export function Assets() {
             scriptPath={scriptPath}
             onScript={setScriptPath}
             findings={findings}
-            shots={isSample ? null : project.shots}
+            shots={isSample || project.shots.length === 0 ? null : project.shots}
+            onValidate={check}
+            validating={checking}
+            cannotValidate={openaiKey ? null : "Add your OpenAI key in Settings first."}
           />
         ) : (
           <>
@@ -311,11 +334,6 @@ export function Assets() {
           </>
         )}
 
-        {isSample && (
-          <p className="mt-6 text-xs text-text-3">
-            The shots below are still the built-in Sintel sample. The agent replaces them with this story's own shots.
-          </p>
-        )}
         </div>
       </div>
 

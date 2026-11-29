@@ -124,6 +124,14 @@ const sceneFolder = (shot: Shot) => `scene-${shot.sceneId.replace(/^S/, "")}`
 const takePath = (shot: Shot, n: number) => `outputs/${sceneFolder(shot)}/takes/${shot.id}_take${n}.mp4`
 const DEFAULT_SEED = 42
 
+/**
+ * A story before the agent has read its planner: no scenes, no shots. A new
+ * story starts like this, not with the built-in sample (decision 60).
+ */
+function emptyProject(title: string): Project {
+  return { title, aspect: "2.35:1", fps: 24, renderSize: [1920, 832], intent: "", scenes: [], shots: [] }
+}
+
 function serviceConfig(): ServiceConfig {
   const s = useSettings.getState()
   return { url: s.renderUrl, token: s.renderToken }
@@ -140,6 +148,7 @@ export const useRun = create<RunState>()((set, get) => {
       renderJobs,
       kind: isSample ? "sample" : "real",
       sampleVersion: isSample ? SAMPLE_VERSION : undefined,
+      sampleChosen: isSample ? true : undefined,
     }
   }
 
@@ -418,12 +427,14 @@ export const useRun = create<RunState>()((set, get) => {
     if (access !== "granted") return
     await scanMedia(handle)
     const saved = await loadRun(handle)
-    // Files saved before "kind" existed were always the sample; replace them, and
-    // any sample saved by an older version of the sample data.
-    const outdatedSample =
+    // A story's own run, or the sample when the person asked for it, carries on.
+    // Anything else (no run yet, or a sample older versions put there on their
+    // own) starts empty. Money already spent stays on the bill.
+    const keep =
       saved !== undefined &&
-      (saved.kind === undefined || (saved.kind === "sample" && saved.sampleVersion !== SAMPLE_VERSION))
-    if (saved && !outdatedSample) {
+      (saved.kind === "real" ||
+        (saved.kind === "sample" && saved.sampleChosen === true && saved.sampleVersion === SAMPLE_VERSION))
+    if (saved && keep) {
       set({
         project: saved.project,
         isSample: saved.kind === "sample",
@@ -432,8 +443,8 @@ export const useRun = create<RunState>()((set, get) => {
         lastSavedAt: saved.savedAt,
       })
     } else {
-      set({ project: sintelProject, isSample: true, costs: [], renderJobs: {} })
-      scheduleSave()
+      set({ project: emptyProject(handle.name), isSample: false, costs: saved?.costs ?? [], renderJobs: {}, selectedShotId: null })
+      if (saved) scheduleSave()
     }
     // Closed between "Starting" and getting a job ID: nothing to follow, and it
     // would hold one of the render places forever.
@@ -451,8 +462,8 @@ export const useRun = create<RunState>()((set, get) => {
   // ------------------------------------------------------------------ actions
 
   return {
-    project: sintelProject,
-    isSample: true,
+    project: emptyProject(""),
+    isSample: false,
     costs: [],
     renderJobs: {},
     selectedShotId: null,

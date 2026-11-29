@@ -36,7 +36,8 @@ export function Crumbs() {
   return (
     <nav aria-label="Where you are" className="flex min-w-0 items-center gap-2">
       <Crumb onClick={onStories ? undefined : () => go("stories")}>Stories</Crumb>
-      {story && (
+      {/* On the stories list no story is open, even if one was opened before. */}
+      {story && !onStories && (
         <>
           <Arrow />
           <Crumb onClick={screen === "assets" ? undefined : () => go("assets")}>{story.name}</Crumb>

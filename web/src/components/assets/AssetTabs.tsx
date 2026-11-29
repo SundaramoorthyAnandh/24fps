@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react"
-import { AlertTriangle, Check, ChevronRight, X } from "lucide-react"
+import { AlertTriangle, Check, ChevronRight, Sparkles, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import type { Finding } from "@/lib/agent"
@@ -27,6 +27,11 @@ interface Props {
   onScript: (path: string) => void
   findings: Finding[] | null
   shots: Shot[] | null
+  /** Run the agent's check (the same as the button at the top of the page). */
+  onValidate: () => void
+  validating: boolean
+  /** Why the agent can't run yet (no OpenAI key), or null. */
+  cannotValidate: string | null
 }
 
 /** Tick or untick some paths, keeping every other choice. */
@@ -274,6 +279,7 @@ function Mark({ ok, label }: { ok: boolean | null; label: string }) {
 
 export function AssetTabs(props: Props) {
   const { index, excluded, onExclude, selected, onSelect, scriptPath, onScript, findings, shots } = props
+  const { onValidate, validating, cannotValidate } = props
   const [tab, setTab] = useState<AssetTab>("summary")
   const [filter, setFilter] = useState("")
   const toggle = useToggle(excluded, onExclude)
@@ -435,10 +441,23 @@ export function AssetTabs(props: Props) {
         {tab === "images" && fileTab(index.images, "grid", "shot images")}
         {tab === "voices" && fileTab(index.voices, "rows", "voice lines")}
 
+        {tab === "findings" && (
+          <div className="mb-3 flex flex-wrap items-center gap-3">
+            <Button size="sm" variant={findings ? "outline" : "default"} onClick={onValidate} disabled={validating || !!cannotValidate}>
+              <Sparkles data-icon="inline-start" />
+              {validating ? "The agent is reading…" : findings ? "Validate again" : "Validate with agent"}
+            </Button>
+            {cannotValidate ? (
+              <span className="text-xs text-neon">{cannotValidate}</span>
+            ) : (
+              !findings &&
+              !validating && <span className="text-xs text-text-3">What the agent finds, and what to do about it, shows here.</span>
+            )}
+          </div>
+        )}
         {tab === "findings" &&
-          (!findings ? (
-            <p className="text-xs text-text-3">Press "Validate with agent": what it finds, and what to do about it, shows here.</p>
-          ) : (
+          !validating &&
+          (!findings ? null : (
             <ul className="divide-y divide-line overflow-hidden rounded-lg border border-line bg-surface">
               {[...findings]
                 .sort((a, b) => LEVEL[a.level].order - LEVEL[b.level].order)

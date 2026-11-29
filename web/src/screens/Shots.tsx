@@ -143,6 +143,11 @@ export function Shots() {
 
           {view === "list" ? (
             <div className="min-h-0 flex-1 overflow-y-auto">
+              {shots.length === 0 && (
+                <p className="px-4 py-6 text-sm text-text-2">
+                  No shots yet. Press "Validate with agent" on the assets screen to read them from the Shot Planner.
+                </p>
+              )}
               <ul className="divide-y divide-line">
                 {shots.map((shot) => (
                   <ShotRow

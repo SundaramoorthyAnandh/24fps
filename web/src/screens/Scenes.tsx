@@ -46,9 +46,22 @@ export function Scenes() {
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-5xl px-6 py-8">
         <h1 className="text-lg font-medium text-text-1">{project.title}</h1>
-        <p className="mt-1 text-sm text-text-2">{project.intent}</p>
+        {project.intent && <p className="mt-1 text-sm text-text-2">{project.intent}</p>}
 
-        <FilmRow />
+        {project.scenes.length === 0 ? (
+          <div className="mt-6 rounded-lg border border-line bg-surface p-6">
+            <h2 className="text-sm font-medium text-text-1">No scenes yet</h2>
+            <p className="mt-1 max-w-prose text-sm text-text-2">
+              The scenes and shots come from the Shot Planner. Press "Validate with agent" on the assets screen to read
+              it.
+            </p>
+            <Button size="sm" className="mt-3" onClick={() => go("assets")}>
+              Go to assets
+            </Button>
+          </div>
+        ) : (
+          <FilmRow />
+        )}
 
         <ul className="mt-4 divide-y divide-line overflow-hidden rounded-lg border border-line bg-surface">
           {project.scenes.map((scene) => {

@@ -33,6 +33,12 @@ export interface RunFile {
   kind?: "sample" | "real"
   /** Set while the run is the built-in sample, so an older sample can be replaced. */
   sampleVersion?: number
+  /**
+   * The person asked for the sample ("Start the sample again"). A sample saved
+   * without this was put there automatically by older versions and is dropped
+   * on open: a story starts empty (docs/flow.md, decision 60).
+   */
+  sampleChosen?: boolean
 }
 
 export function newRunFile(project: Project): RunFile {

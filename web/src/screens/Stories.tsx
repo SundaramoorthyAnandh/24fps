@@ -53,7 +53,7 @@ function NewStory({ onClose }: { onClose: () => void }) {
       <div className="mt-3 space-y-3">
         <label className="block text-xs text-text-2">
           Name
-          <Input className="mt-1 text-sm" value={name} onChange={(e) => setName(e.target.value)} placeholder="Sintel" />
+          <Input className="mt-1 text-sm" value={name} onChange={(e) => setName(e.target.value)} placeholder="Your story name" />
         </label>
 
         <div className="text-xs text-text-2">
