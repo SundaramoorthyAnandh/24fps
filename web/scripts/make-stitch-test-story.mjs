@@ -11,6 +11,8 @@
 //   --all            approve every clip (default: S01_SH07 waits for review and
 //                    S01_SH09's clip is missing, so the list shows both kinds of "left out")
 //   --odd <clip>     put a clip of another size in as S01_SH05 (to test the size check)
+//   --plan <id=s>    plan a shot shorter than its clip, e.g. --plan S01_SH03=1.0, so
+//                    Stitch has to trim it (may be given more than once)
 //
 // Then in the app: New story, pick the --dest folder, allow reading and saving,
 // and go to Scenes.
@@ -29,6 +31,9 @@ const clips = path.resolve(opt("--clips", path.join(source, "reference", "per-sh
 const dest = path.resolve(opt("--dest", "D:\\24fps\\test-stories\\sintel-stitch-test"))
 const odd = opt("--odd")
 const all = args.includes("--all")
+const planned = Object.fromEntries(
+  args.flatMap((a, i) => (a === "--plan" ? [args[i + 1].split("=")] : [])).map(([id, s]) => [id, Number(s)]),
+)
 
 if (dest === source || dest.startsWith(source + path.sep)) throw new Error("--dest must be outside the real story folder.")
 if (existsSync(dest)) {
@@ -63,6 +68,7 @@ const shots = sintelProject.shots.map((shot) => {
   const waiting = unapproved.includes(shot.id)
   return {
     ...shot,
+    ...(planned[shot.id] ? { seconds: planned[shot.id] } : {}),
     clip,
     take: 1,
     takes: [{ n: 1, path: clip, seed: 42, at }],
@@ -92,4 +98,5 @@ console.log(`Test story ready: ${dest}`)
 console.log(`Approved: ${shots.filter((s) => s.steps.review.state === "done" && s.clip).map((s) => s.id).join(", ")}`)
 if (unapproved.length) console.log(`Waiting for review: ${unapproved.join(", ")}`)
 if (missing.length) console.log(`Clip missing on purpose: ${missing.join(", ")}`)
+for (const [id, s] of Object.entries(planned)) console.log(`${id} planned at ${s} s (Stitch should trim it)`)
 if (odd) console.log(`S01_SH05 is ${odd} (a different size, so Stitch should refuse it)`)
