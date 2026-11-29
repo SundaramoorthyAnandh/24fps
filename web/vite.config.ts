@@ -8,4 +8,7 @@ export default defineConfig({
   resolve: {
     alias: { '@': path.resolve(import.meta.dirname, './src') },
   },
+  // Pre-bundling @ffmpeg/ffmpeg moves it into .vite/deps, and its worker
+  // (new URL("./worker.js", import.meta.url)) is then not found in dev.
+  optimizeDeps: { exclude: ['@ffmpeg/ffmpeg'] },
 })

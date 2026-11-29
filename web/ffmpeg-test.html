@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ffmpeg.wasm join test</title>
+    <style>
+      body { background: #0a0b0d; color: #e8eaed; font: 14px system-ui, sans-serif; margin: 2rem; max-width: 60rem; }
+      button { background: #c8ff3d; color: #0a0b0d; border: 0; border-radius: 6px; padding: 0.4rem 0.9rem; font-weight: 600; cursor: pointer; }
+      button:disabled { opacity: 0.4; cursor: default; }
+      button.ghost { background: transparent; color: #e8eaed; border: 1px solid #262a31; }
+      pre { background: #111317; border: 1px solid #262a31; padding: 0.75rem; height: 16rem; overflow: auto; font-size: 12px; white-space: pre-wrap; }
+      .row { display: flex; gap: 0.5rem; align-items: center; margin: 0.75rem 0; flex-wrap: wrap; }
+      .muted { color: #9aa1ac; }
+      video { width: 100%; margin-top: 1rem; background: #000; }
+      a { color: #3de0ff; }
+    </style>
+  </head>
+  <body>
+    <h1>ffmpeg.wasm join test</h1>
+    <p class="muted">
+      Dev-only page, not part of the app. Pick two or more clips of the same size (in the order you want them),
+      then Join. They are joined with the concat demuxer and <code>-c copy</code>: no re-encoding. Nothing is
+      saved to disk unless you click Download.
+    </p>
+    <div class="row">
+      <input id="files" type="file" accept="video/mp4" multiple />
+    </div>
+    <div class="row">
+      <button id="join" disabled>Join</button>
+      <button id="selftest" class="ghost">Self-test (makes two clips itself)</button>
+      <button id="cancel" class="ghost" disabled>Cancel</button>
+      <span id="status" class="muted">ffmpeg not loaded yet (it loads on the first click)</span>
+    </div>
+    <progress id="progress" max="1" value="0" style="width: 100%"></progress>
+    <pre id="log"></pre>
+    <div id="result"></div>
+    <script type="module" src="/src/dev/ffmpegTest.ts"></script>
+  </body>
+</html>
