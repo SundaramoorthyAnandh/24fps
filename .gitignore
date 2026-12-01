@@ -19,6 +19,7 @@ outputs/
 !/inputs/.gitkeep
 /outs/*
 !/outs/.gitkeep
+film/
 
 # OS
 .DS_Store
