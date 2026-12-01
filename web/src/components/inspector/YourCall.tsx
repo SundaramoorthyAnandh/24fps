@@ -6,6 +6,7 @@ import { askInFlight, useRun } from "@/store/run"
 import { useSettings } from "@/store/settings"
 import { draftPrompt, framesFor, promptFor, recipeLength, VOICE_ROUTING_LABEL, voiceRouting } from "@/lib/recipe"
 import { costEstimate, GPU_PRICE_PER_SECOND } from "@/lib/renderService"
+import { isDemoJob } from "@/lib/demoRender"
 import { cn } from "@/lib/utils"
 import type { Project, Question, Shot } from "@/types"
 import { ConfirmDialog } from "../ConfirmDialog"
@@ -194,6 +195,7 @@ function RecipeCard({ shot, project }: { shot: Shot; project: Project }) {
   const setPrompt = useRun((s) => s.setPrompt)
   const length = recipeLength(shot)
   const [w, h] = useSettings((s) => s.renderSize)
+  const demoMode = useSettings((s) => s.demoMode)
   const draft = draftPrompt(shot, project)
   const prompt = promptFor(shot, project)
   const [asking, setAsking] = useState(false)
@@ -243,13 +245,20 @@ function RecipeCard({ shot, project }: { shot: Shot; project: Project }) {
           approveRecipe(shot.id)
         }}
       >
-        <span className="block">
-          <span className="tabular text-text-1">{shot.id}</span> will render on Modal with this prompt, at{" "}
-          <span className="tabular text-text-1">
-            {w}×{h}
+        {demoMode ? (
+          <span className="block">
+            Demo mode: <span className="tabular text-text-1">{shot.id}</span> replays a clip already in its folder, or
+            holds its first frame with its voice line. Nothing is sent to Modal, and it costs nothing.
           </span>
-          : <span className="text-text-1">{costEstimate(w, h)}</span>.
-        </span>
+        ) : (
+          <span className="block">
+            <span className="tabular text-text-1">{shot.id}</span> will render on Modal with this prompt, at{" "}
+            <span className="tabular text-text-1">
+              {w}×{h}
+            </span>
+            : <span className="text-text-1">{costEstimate(w, h)}</span>.
+          </span>
+        )}
         <span className="block">You can stop it while it runs, but GPU time already used is spent.</span>
       </ConfirmDialog>
     </Card>
@@ -261,15 +270,23 @@ function RecipeCard({ shot, project }: { shot: Shot; project: Project }) {
 function RunningCard({ shot }: { shot: Shot }) {
   const stopRender = useRun((s) => s.stopRender)
   const seconds = useElapsed(shot.steps.render.startedAt)
-  const cost = seconds * GPU_PRICE_PER_SECOND
+  const jobId = useRun((s) => s.renderJobs[shot.id])
+  const demoMode = useSettings((s) => s.demoMode)
+  // Before the job has an id, the switch says which service it went to.
+  const demo = jobId ? isDemoJob(jobId) : demoMode
+  const cost = demo ? 0 : seconds * GPU_PRICE_PER_SECOND
   const [asking, setAsking] = useState(false)
 
   return (
-    <Card title="Rendering on Modal" aside={clock(seconds)} tone="run">
-      <p className="text-xs text-text-2">
-        About <span className="tabular text-text-1">${cost.toFixed(2)}</span> of GPU time so far. Most renders take about
-        2 minutes.
-      </p>
+    <Card title={demo ? "Rendering (demo)" : "Rendering on Modal"} aside={clock(seconds)} tone="run">
+      {demo ? (
+        <p className="text-xs text-text-2">Demo mode: nothing is sent to Modal, and it costs nothing.</p>
+      ) : (
+        <p className="text-xs text-text-2">
+          About <span className="tabular text-text-1">${cost.toFixed(2)}</span> of GPU time so far. Most renders take
+          about 2 minutes.
+        </p>
+      )}
       <Button size="sm" variant="outline" className="mt-3 w-full border-err/60 text-err hover:text-err" onClick={() => setAsking(true)}>
         Stop render
       </Button>

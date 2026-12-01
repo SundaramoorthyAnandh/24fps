@@ -88,6 +88,8 @@ export interface SettingsState {
   /** The render service on Modal; starts from VITE_RENDER_URL / VITE_RENDER_TOKEN in web/.env.local. */
   renderUrl: string
   renderToken: string
+  /** Demo mode: renders stay in this browser and cost nothing (lib/demoRender.ts). */
+  demoMode: boolean
 
   setOpenaiKey: (key: string) => void
   setTextSize: (px: number) => void
@@ -105,6 +107,7 @@ export interface SettingsState {
   setStartingCredit: (dollars: number) => void
   setSaveTo: (where: SaveTo) => void
   setRenderService: (url: string, token: string) => void
+  setDemoMode: (on: boolean) => void
 }
 
 /*
@@ -142,6 +145,7 @@ export const useSettings = create<SettingsState>()(
       saveTo: "computer",
       renderUrl: defaultRenderUrl(),
       renderToken: (import.meta.env.VITE_RENDER_TOKEN as string | undefined) ?? "",
+      demoMode: false,
 
       setOpenaiKey: (openaiKey) => set({ openaiKey: openaiKey.trim() }),
       setTextSize: (px) => set({ textSize: Math.min(MAX_TEXT_SIZE, Math.max(MIN_TEXT_SIZE, Math.round(px))) }),
@@ -158,6 +162,7 @@ export const useSettings = create<SettingsState>()(
       setStartingCredit: (startingCredit) => set({ startingCredit }),
       setSaveTo: (saveTo) => set({ saveTo }),
       setRenderService: (renderUrl, renderToken) => set({ renderUrl: renderUrl.trim(), renderToken: renderToken.trim() }),
+      setDemoMode: (demoMode) => set({ demoMode }),
     }),
     {
       name: "24fps-settings",
@@ -167,6 +172,7 @@ export const useSettings = create<SettingsState>()(
         const s = { ...current, ...(saved as Partial<SettingsState>) }
         if (!s.renderUrl) s.renderUrl = current.renderUrl
         if (!s.renderToken) s.renderToken = current.renderToken
+        if (typeof s.demoMode !== "boolean") s.demoMode = false
         if (!s.agentModel) s.agentModel = current.agentModel
         if (s.textSize === undefined) s.textSize = current.textSize
         if (!s.renderSize) s.renderSize = current.renderSize

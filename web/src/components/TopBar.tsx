@@ -10,6 +10,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { GPU_PRICE_PER_SECOND } from "@/lib/renderService"
+import { isDemoJob } from "@/lib/demoRender"
 import { runCost, runningCount, useRun, waitingItems } from "@/store/run"
 import { useStories } from "@/store/stories"
 import { StopAllDialog } from "./StopDialogs"
@@ -68,9 +69,15 @@ function PauseControl() {
   const stopAll = useRun((s) => s.stopAll)
   const [asking, setAsking] = useState(false)
 
+  const renderJobs = useRun((s) => s.renderJobs)
   const running = project.shots.filter((x) => x.steps.render.state === "running")
+  // Demo renders cost nothing, so they add nothing to the cost so far.
   const runningCost = running.reduce(
-    (sum, x) => sum + (x.steps.render.startedAt ? ((Date.now() - x.steps.render.startedAt) / 1000) * GPU_PRICE_PER_SECOND : 0),
+    (sum, x) =>
+      sum +
+      (x.steps.render.startedAt && !isDemoJob(renderJobs[x.id])
+        ? ((Date.now() - x.steps.render.startedAt) / 1000) * GPU_PRICE_PER_SECOND
+        : 0),
     0,
   )
 
@@ -119,6 +126,7 @@ export function TopBar({ onOpenSettings }: { onOpenSettings: () => void }) {
   const costs = useRun((s) => s.costs)
   const selectShot = useRun((s) => s.selectShot)
   const startingCredit = useSettings((s) => s.startingCredit)
+  const demoMode = useSettings((s) => s.demoMode)
   const serviceError = useRun((s) => s.serviceError)
   const screen = useStories((s) => s.screen)
   const go = useStories((s) => s.go)
@@ -161,6 +169,16 @@ export function TopBar({ onOpenSettings }: { onOpenSettings: () => void }) {
               <Bell data-icon="inline-start" />
               Needs you <span className="tabular">{waiting.length}</span>
             </Button>
+            {demoMode && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="text-xs text-text-3">Demo mode</span>
+                </TooltipTrigger>
+                <TooltipContent className="max-w-xs">
+                  Renders stay in this browser and cost nothing. Turn it off in Settings.
+                </TooltipContent>
+              </Tooltip>
+            )}
             {runningCount(project) > 0 && (
               <span className="tabular text-xs text-run">Rendering {runningCount(project)}</span>
             )}

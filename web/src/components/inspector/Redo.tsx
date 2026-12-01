@@ -71,6 +71,7 @@ export function RedoPanel({ shot }: { shot: Shot }) {
   const redoClip = useRun((s) => s.redoClip)
   const openaiKey = useSettings((s) => s.openaiKey)
   const agentModel = useSettings((s) => s.agentModel)
+  const demoMode = useSettings((s) => s.demoMode)
 
   const current = promptFor(shot, project)
   const [open, setOpen] = useState(false)
@@ -207,9 +208,13 @@ export function RedoPanel({ shot }: { shot: Shot }) {
           void redoClip(shot.id, { prompt: prompt.trim(), instruction: applied ?? undefined, newSeed: seedChanges })
         }}
       >
-        <span className="block">
-          This is a new render on Modal: about <span className="tabular text-text-1">$0.14</span> and 2 minutes.
-        </span>
+        {demoMode ? (
+          <span className="block">Demo mode: nothing is sent to Modal, and it costs nothing.</span>
+        ) : (
+          <span className="block">
+            This is a new render on Modal: about <span className="tabular text-text-1">$0.14</span> and 2 minutes.
+          </span>
+        )}
         <span className="block">The clip you have now is kept as a take, and you can go back to it.</span>
       </ConfirmDialog>
     </div>

@@ -218,6 +218,20 @@ export function SettingsSheet({ open, onOpenChange }: { open: boolean; onOpenCha
 
         <FilmFolderSection />
 
+        <Section
+          title="Demo mode"
+          hint="For a walkthrough or a recording. Nothing is sent to Modal and renders cost nothing."
+        >
+          <label htmlFor="settings-demo-mode" className="flex cursor-pointer items-center justify-between text-xs text-text-2">
+            Render without Modal
+            <Switch id="settings-demo-mode" size="sm" checked={s.demoMode} onCheckedChange={s.setDemoMode} />
+          </label>
+          <p className="mt-2 text-xs text-text-3">
+            Each shot replays a clip already in its story folder (an earlier real render). A shot with none holds its
+            first frame for its planned length, with its voice line. The agent still uses your OpenAI key.
+          </p>
+        </Section>
+
         <Section title="Render service" hint="The Modal web service that renders shots. The token is saved in this browser only.">
           <div className="space-y-2">
             <Input

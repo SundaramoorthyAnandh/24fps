@@ -25,6 +25,7 @@ import {
   type JobStatus,
   type ServiceConfig,
 } from "@/lib/renderService"
+import { cancelDemo, demoSource, demoStatus, demoVideo, isDemoJob, startDemoRender } from "@/lib/demoRender"
 import { stopsFor, useSettings } from "@/store/settings"
 
 /*
@@ -195,6 +196,22 @@ function serviceConfig(): ServiceConfig {
   return { url: s.renderUrl, token: s.renderToken }
 }
 
+/*
+ * A job is answered by whoever started it: a demo job by lib/demoRender.ts,
+ * anything else by the render service on Modal. So switching Demo mode off
+ * while a demo render runs never sends its id to Modal, and the other way round.
+ */
+const jobStatus = async (jobId: string) => (isDemoJob(jobId) ? demoStatus(jobId) : renderStatus(serviceConfig(), jobId))
+const jobVideo = async (jobId: string) => (isDemoJob(jobId) ? demoVideo(jobId) : renderVideo(serviceConfig(), jobId))
+const jobCancel = async (jobId: string) => (isDemoJob(jobId) ? cancelDemo(jobId) : cancelRender(serviceConfig(), jobId))
+
+/** Every clip already in the folder for this shot: its saved clip and its takes. */
+function clipsFor(shot: Shot, paths: string[] | null): string[] {
+  const own = new RegExp(`(^|/)${shot.id}(_take\\d+)?\\.mp4$`, "i")
+  const found = (paths ?? []).filter((p) => own.test(p) && !p.includes("/.24fps/"))
+  return [...new Set([...(shot.clip ? [shot.clip] : []), ...(shot.takes ?? []).map((t) => t.path), ...found])]
+}
+
 export const useRun = create<RunState>()((set, get) => {
   // ------------------------------------------------------------------ saving
 
@@ -319,8 +336,8 @@ export const useRun = create<RunState>()((set, get) => {
 
   /** The reason the next render must not start, or null if it may. */
   function overCap(running: number): string | null {
-    const { spendingCap, renderSize } = useSettings.getState()
-    if (spendingCap === null) return null
+    const { spendingCap, renderSize, demoMode } = useSettings.getState()
+    if (spendingCap === null || demoMode) return null
     const spent = runCost(get().costs)
     const next = estimatedDollars(renderSize[0], renderSize[1])
     // Renders still going haven't been billed yet: set their cost aside.
@@ -361,7 +378,7 @@ export const useRun = create<RunState>()((set, get) => {
     const [width, height] = renderSize
     const length = recipeLength(shot)
     try {
-      const job = await startRenderJob(serviceConfig(), {
+      const request = {
         shotId,
         image,
         audio,
@@ -372,7 +389,20 @@ export const useRun = create<RunState>()((set, get) => {
         numFrames: framesFor(length.seconds, project.fps),
         seed: shot.seed ?? DEFAULT_SEED,
         steps: renderSteps,
-      })
+      }
+      let job: JobStatus
+      if (useSettings.getState().demoMode) {
+        // Demo mode: nothing is sent to Modal. Replay a clip already in the
+        // folder (a different one each time, when there are several), copied
+        // into memory so writing the new take over it is safe.
+        const clips = clipsFor(shot, get().paths)
+        const pick = clips.length ? clips[(shot.takes?.length ?? 0) % clips.length] : undefined
+        const file = pick ? await get().projectFile(pick) : undefined
+        const existing = file ? new Blob([await file.arrayBuffer()], { type: "video/mp4" }) : undefined
+        job = startDemoRender({ ...request, fps: project.fps, existing })
+      } else {
+        job = await startRenderJob(serviceConfig(), request)
+      }
       set((s) => ({ renderJobs: { ...s.renderJobs, [shotId]: job.job_id }, serviceError: null }))
       setSteps(shotId, { render: { state: "running", startedAt: Date.now() } })
       ensurePolling()
@@ -390,7 +420,8 @@ export const useRun = create<RunState>()((set, get) => {
       set({ serviceError: "The clip is ready, but the project folder needs to be allowed again to save it." })
       return // keep the job so it is collected once the folder is allowed
     }
-    const blob = await renderVideo(serviceConfig(), status.job_id)
+    const blob = await jobVideo(status.job_id)
+    const demo = demoSource(status.job_id)
     await keepCurrentClip(shotId, false)
     const shot = shotById(shotId)
     if (!shot) return
@@ -407,13 +438,13 @@ export const useRun = create<RunState>()((set, get) => {
     }
     await writeFile(folder, take.path, blob)
     await writeFile(folder, path, blob)
-    addCost(shotId, status, "render")
+    addCost(shotId, status, demo ? "render (demo)" : "render")
     dropJob(shotId)
     const review = stopsFor(useSettings.getState(), "clipReview")
     setSteps(
       shotId,
       {
-        render: { state: "done", note: fmtTime(status.seconds ?? 0) },
+        render: { state: "done", note: fmtTime(status.seconds ?? 0) + (demo ? ` · demo ${demo}` : "") },
         review: review ? { state: "waiting", note: "Your call" } : { state: "done", note: "Approved (switch off)" },
         save: review ? { state: "idle" } : { state: "done", note: sceneFolder(shot) },
       },
@@ -434,7 +465,7 @@ export const useRun = create<RunState>()((set, get) => {
       }
       for (const [shotId, jobId] of jobs) {
         try {
-          const status = await renderStatus(serviceConfig(), jobId)
+          const status = await jobStatus(jobId)
           set({ serviceError: null })
           if (status.state === "running") continue
           if (status.state === "done") await finishRender(shotId, status)
@@ -761,7 +792,7 @@ export const useRun = create<RunState>()((set, get) => {
         return
       }
       try {
-        const status = await cancelRender(serviceConfig(), jobId)
+        const status = await jobCancel(jobId)
         addCost(shotId, status, "render (stopped)")
         dropJob(shotId)
         setSteps(shotId, { render: { state: "stopped", note: `Stopped after ${fmtTime(status.seconds ?? 0)}` } })
