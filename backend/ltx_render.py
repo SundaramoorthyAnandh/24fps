@@ -359,7 +359,26 @@ def api():
     if Path(SITE_DIR).is_dir():
         from fastapi.staticfiles import StaticFiles
 
-        web.mount("/", StaticFiles(directory=SITE_DIR, html=True), name="site")
+        class SiteFiles(StaticFiles):
+            """The app's files, with cache rules a browser can't misread.
+
+            Modal stamps every file as last changed in 1970, and with no
+            Cache-Control a browser takes that to mean "keep it for years", so a
+            new deploy never showed. The page and anything without a content hash
+            in its name are checked with the server on every load (a cheap 304
+            when nothing changed); files under assets/ carry a hash, so a new
+            build gets new names and they can be kept for good.
+            """
+
+            async def get_response(self, path, scope):
+                response = await super().get_response(path, scope)
+                if path.startswith("assets/"):
+                    response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+                else:
+                    response.headers["Cache-Control"] = "no-cache"
+                return response
+
+        web.mount("/", SiteFiles(directory=SITE_DIR, html=True), name="site")
 
     return web
 
