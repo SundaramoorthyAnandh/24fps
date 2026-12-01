@@ -177,7 +177,9 @@ Set the recipe for each shot:
 - voice-after: the voice is a voice-over, or the speaker is off screen. The voice is added in the edit.
 - silent: no voice line.
 - black: nothing to render, a black frame in the edit.
-- continues: the second half of a split shot, carrying on from the one before.
+- continues: the second half of a split shot, carrying on from the one before. It has no voice of its own: leave speaker, line and voiceFile null unless the planner gives this half its own line.
+
+A voice file belongs to one shot and one shot only. Never give the same file to two shots, and never attach a voice file to a shot the planner gives no line: a line that goes into two renders is spoken twice in the film.
 
 whatWeSee must describe only what is inside that frame. If a person is mentioned in the planner but is not in this frame, leave them out: naming them makes the model draw them.
 
@@ -248,6 +250,35 @@ function freshSteps(shot: ShotRead): Record<StepId, StepStatus> {
   return steps
 }
 
+/*
+ * One voice file belongs to one shot. On the agent's first run against a real
+ * planner it gave the second half of a split shot (recipeType "continues") the
+ * voice file of the half before it, with an empty line. voiceRouting() sends
+ * any shot's voice into its render, so that line would have been spoken twice
+ * in the film (docs/flow.md, decision 61). The half that carries the line
+ * keeps the file; the other loses it, and the person is told in findings.
+ */
+function oneVoicePerShot(shots: ShotRead[]): { shots: ShotRead[]; findings: Finding[] } {
+  const keeps = new Map<string, ShotRead>()
+  for (const shot of shots) {
+    if (!shot.voiceFile) continue
+    const held = keeps.get(shot.voiceFile)
+    // The shot with the line wins; with no line on either, the first one does.
+    if (!held || (!held.line?.trim() && shot.line?.trim())) keeps.set(shot.voiceFile, shot)
+  }
+  const findings: Finding[] = []
+  const out = shots.map((shot) => {
+    if (!shot.voiceFile || keeps.get(shot.voiceFile) === shot) return shot
+    findings.push({
+      level: "warn",
+      title: `${shot.id} left silent`,
+      detail: `${shot.voiceFile} is ${keeps.get(shot.voiceFile)?.id}'s line, so ${shot.id} was left with no voice. Sharing it would have the line spoken twice. Check the planner if ${shot.id} has a line of its own.`,
+    })
+    return { ...shot, voiceFile: null, speaker: null, line: null }
+  })
+  return { shots: out, findings }
+}
+
 function toShot(read: ShotRead): Shot {
   return {
     id: read.id,
@@ -306,7 +337,8 @@ export async function readStory(
     ],
   })
 
-  const shots = read.shots.map(toShot)
+  const voiced = oneVoicePerShot(read.shots)
+  const shots = voiced.shots.map(toShot)
   const scenes = read.scenes.length > 0 ? read.scenes : scenesFromShots(shots)
   return {
     project: {
@@ -319,7 +351,7 @@ export async function readStory(
       shots,
     },
     characters: read.characters,
-    findings: read.findings,
+    findings: [...voiced.findings, ...read.findings],
     ready: read.ready,
   }
 }
